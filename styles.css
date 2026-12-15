@@ -318,6 +318,7 @@ main {
 }
 
 /* 登入 */
+.btn-scan.btn-reveal { width: auto; padding: 0 14px; font-size: 0.85rem; letter-spacing: 0.05em; color: var(--primary); }
 .login-status { font-size: 0.85rem; color: var(--secondary); margin-bottom: 10px; }
 #btn-login { width: 100%; margin-top: 10px; }
 .modal-actions { flex-wrap: wrap; }

@@ -1193,11 +1193,24 @@ class CheckoutApp {
 				? '管理者還沒產生密碼（tools/make-access.mjs），暫時不能登入。沒登入還是可以算帳，但不會寫進試算表。'
 				: isLoggedIn() ? `目前登入：${getCashier() || '（沒有名字）'}` : '這台手機還沒登入。沒登入可以算帳，但不能寫進試算表。';
 		}
-		(document.getElementById('input-password') as HTMLInputElement).value = '';
+		const pw = document.getElementById('input-password') as HTMLInputElement;
+		pw.value = '';
+		this.setPasswordVisible(false);
 		document.getElementById('connection-result')?.classList.add('hidden');
 		document.getElementById('btn-logout')?.classList.toggle('hidden', !isLoggedIn());
 		document.getElementById('btn-test-connection')?.classList.toggle('hidden', !isLoggedIn());
 		UIUtils.showModal('modal-settings');
+	}
+
+	/** 密碼欄預設隱藏；按「顯示」才看得到（密碼有中文時，iPhone 要這樣才打得進去） */
+	private setPasswordVisible(visible: boolean): void {
+		const pw = document.getElementById('input-password') as HTMLInputElement | null;
+		const toggle = document.getElementById('btn-toggle-password');
+		if (pw) pw.type = visible ? 'text' : 'password';
+		if (toggle) {
+			toggle.textContent = visible ? '隱藏' : '顯示';
+			toggle.setAttribute('aria-pressed', String(visible));
+		}
 	}
 
 	private async login(): Promise<void> {
@@ -1238,6 +1251,11 @@ class CheckoutApp {
 	private bindLogin(): void {
 		document.getElementById('btn-settings')?.addEventListener('click', () => this.openLogin());
 		document.getElementById('btn-login')?.addEventListener('click', () => this.login());
+		document.getElementById('btn-toggle-password')?.addEventListener('click', () => {
+			const pw = document.getElementById('input-password') as HTMLInputElement;
+			this.setPasswordVisible(pw.type === 'password');
+			pw.focus();
+		});
 		document.getElementById('input-password')?.addEventListener('keydown', (e) => {
 			if ((e as KeyboardEvent).key === 'Enter') this.login();
 		});

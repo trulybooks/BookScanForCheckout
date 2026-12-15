@@ -199,12 +199,16 @@
 				<h3>登入</h3>
 				<p id="login-status" class="login-status"></p>
 				<!-- autocomplete=off 等：別讓手機的密碼管理把別的密碼自動填進來，也別自動改大寫 -->
-				<input type="text" id="input-password" class="input-text"
-					autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-					data-1p-ignore data-lpignore="true" placeholder="輸入密碼">
+				<!-- 預設隱藏。iPhone 的密碼欄只能用英文鍵盤，密碼有中文時要先按「顯示」才打得進去 -->
+				<div class="field-with-btn">
+					<input type="password" id="input-password" class="input-text"
+						autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+						data-1p-ignore data-lpignore="true" placeholder="輸入密碼">
+					<button id="btn-toggle-password" class="btn-scan btn-reveal" type="button" aria-pressed="false">顯示</button>
+				</div>
 				<button id="btn-login" class="btn btn-primary">登入</button>
 				<p id="connection-result" class="connection-result hidden" role="status"></p>
-				<p>大小寫、連字號打不打都可以。每台手機登入一次就會記住。</p>
+				<p>大小寫、連字號打不打都可以。密碼有中文的話，先按「顯示」才打得進去。每台手機登入一次就會記住。</p>
 				<div class="modal-actions">
 					<button id="btn-logout" class="btn btn-secondary">登出</button>
 					<button id="btn-test-connection" class="btn btn-secondary">測試連線</button>
