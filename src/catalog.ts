@@ -16,6 +16,11 @@ export interface CatalogBook {
 	condition: string;
 	/** 只有「舊書」算舊書。無書／非賣／借出／空白一律當新書處理（店主確認過）。 */
 	isUsed: boolean;
+	/**
+	 * 書以外的商品（goods.ts）。借用同一個型別走完計價、寫入、截圖整條路，
+	 * 這時 isbn 放的是品號、title 是品名、isUsed 一定是 false。
+	 */
+	isGoods?: boolean;
 }
 
 /**

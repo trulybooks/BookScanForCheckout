@@ -317,9 +317,12 @@ main {
 	padding-left: 10px;
 }
 
-/* 設定頁：密鑰長度／末四碼，跟 Apps Script 的 testConnection() 紀錄對照用 */
-.modal-content .secret-hint { font-size: 0.8rem; color: var(--secondary); margin-top: 6px; }
-#btn-test-connection { margin-top: 10px; }
+/* 登入 */
+.login-status { font-size: 0.85rem; color: var(--secondary); margin-bottom: 10px; }
+#btn-login { width: 100%; margin-top: 10px; }
+.modal-actions { flex-wrap: wrap; }
+/* 頁首右上角：目前登入的名字 + ⚙️ */
+.login-chip { width: auto; gap: 6px; padding: 0 10px; font-size: 0.8rem; letter-spacing: 0.05em; }
 .connection-result {
 	margin-top: 10px;
 	font-size: 0.85rem;
@@ -662,11 +665,67 @@ main {
 .credit-hint { font-size: 0.75rem; color: var(--accent); text-align: right; }
 .credit-hint--warn { color: var(--danger); }
 
+/* 上一步／下一步：每個畫面的頁首、頁尾各一組（店主要求「顯眼、好找」）。
+   比一般按鈕更大、更粗，下一步（主色）佔比較寬。文字允許換行，
+   手機上「← 上一步：商品」兩顆並排也不會被切掉。 */
 .action-row { display: flex; gap: 10px; }
-/* 送出鍵的文字會變長（「仍要送出並存 3 張封面」），手機上兩顆並排放不下，
-   所以送出鍵佔比較寬、而且允許換行，不讓字被切掉。 */
-.action-row .btn { flex: 1; min-width: 0; white-space: nowrap; }
-.action-row #btn-submit { flex: 1.6; white-space: normal; line-height: 1.3; padding-left: 14px; padding-right: 14px; }
+.action-row .btn {
+	flex: 1;
+	min-width: 0;
+	min-height: 56px;
+	white-space: normal;
+	line-height: 1.3;
+	padding-left: 12px;
+	padding-right: 12px;
+	font-size: 1.05rem;
+	letter-spacing: 0.06em;
+}
+.action-row .btn-primary { flex: 1.5; box-shadow: 0 10px 18px -4px rgba(74, 64, 58, 0.35); }
+.action-row--single .btn { flex: 1; }
+.action-row .btn:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
+
+/* 步驟：1 書 → 2 其他商品 → 3 確認 */
+.steps {
+	list-style: none;
+	display: flex;
+	justify-content: center;
+	gap: 6px;
+	margin-top: 10px;
+	padding: 0;
+	font-size: 0.78rem;
+	letter-spacing: 0.06em;
+}
+.steps li {
+	padding: 4px 12px;
+	border: 1px solid var(--border);
+	border-radius: 9999px;
+	color: var(--secondary);
+	background: var(--bg-surface);
+}
+.steps .steps-done { color: var(--accent); }
+.steps .steps-on { background: var(--primary); border-color: var(--primary); color: var(--light); font-weight: 700; }
+
+/* ---------- 其他商品 ---------- */
+.goods-list { display: flex; flex-direction: column; gap: 8px; }
+.goods-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px 8px 12px;
+	background: var(--bg-surface);
+	border: 1px solid var(--border);
+	border-left: 4px solid rgba(212, 197, 176, 0.5);
+	border-radius: 2px;
+}
+.goods-item--on { border-color: var(--primary); border-left-color: var(--primary); background: var(--bg-tint); }
+.goods-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.goods-name { font-weight: 700; font-size: 0.92rem; line-height: 1.4; word-break: break-word; }
+.goods-meta { font-size: 0.75rem; color: var(--secondary); letter-spacing: 0.03em; font-variant-numeric: tabular-nums; }
+.goods-item .qty { flex-shrink: 0; gap: 6px; }
+.goods-item .qty-input { width: 46px; }
+.goods-summary { display: flex; flex-direction: column; gap: 4px; }
+.review-item--goods { border-left: 4px solid var(--secondary); }
+.review-item--goods .result-books { margin: 0; }
 
 /* ---------- 完成 ---------- */
 .result-body { display: flex; flex-direction: column; gap: 14px; }

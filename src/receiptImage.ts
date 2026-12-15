@@ -79,9 +79,11 @@ export function receiptLines({ order, lines, totals, reason, at = new Date() }: 
 	];
 
 	lines.forEach(({ book, quantity }, i) => {
-		out.push({ text: `${i + 1}. ${book.title || '（沒有書名）'}`, size: 32, bold: true, gap: i === 0 ? 24 : 20 });
+		out.push({ text: `${i + 1}. ${book.title || (book.isGoods ? '（沒有品名）' : '（沒有書名）')}`, size: 32, bold: true, gap: i === 0 ? 24 : 20 });
 		const detail = [
-			book.isbn ? `ISBN ${book.isbn}` : 'ISBN（沒有）',
+			book.isGoods
+				? (book.isbn ? `品號 ${book.isbn}` : '品號（沒有）')
+				: (book.isbn ? `ISBN ${book.isbn}` : 'ISBN（沒有）'),
 			book.condition || '未註記',
 			`${money(book.price)} × ${quantity} = ${money(book.price * quantity)}`
 		].join('　');
@@ -90,7 +92,7 @@ export function receiptLines({ order, lines, totals, reason, at = new Date() }: 
 
 	out.push(
 		{ text: '', size: 0, rule: true, gap: 28 },
-		{ text: `共 ${lines.reduce((n, l) => n + l.quantity, 0)} 本　應付總額 ${money(totals.total)}`, size: 36, bold: true, gap: 24 },
+		{ text: `共 ${lines.reduce((n, l) => n + l.quantity, 0)} 件　應付總額 ${money(totals.total)}`, size: 36, bold: true, gap: 24 },
 		{ text: `贈送購物金 ${money(totals.credit)}`, size: 32 },
 		{ text: '請到試算表確認這一單有沒有寫進去，沒有的話照這張圖手動補上。', size: 26, color: MUTED, gap: 28 }
 	);

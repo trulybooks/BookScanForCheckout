@@ -4,22 +4,52 @@ The checkout-desk tool for 真的書店. An operator enters an order — buyer n
 carrier, and one row per book (ISBN and/or title) — and the app prices it against the shop's
 catalogue, works out the store credit, and writes the order back to the checkout spreadsheet.
 
-Mobile-friendly static web app. No backend and no build-time secrets — TypeScript bundled with
+Mobile-friendly static web app. No backend and no plaintext secrets — TypeScript bundled with
 esbuild, deployed as static files to GitHub Pages on every push to `main`.
 
 ## The flow, and why it's in this order
 
 1. **Books** — ISBN and/or title per row, scan button per row. No buyer details here.
-2. **Confirm** — candidates to pick (or, for a book the catalogue doesn't have, a form to fill
+   May be left empty: an order can be goods only (owner, 2026-12-15).
+2. **Goods** (其他商品, added 2026-12-15) — everything the shop sells that isn't a book, see
+   below. Steppers per item, a search box, and hand-entered items for things not on the sheet.
+   Going on with neither books nor goods is blocked here.
+3. **Confirm** — candidates to pick (or, for a book the catalogue doesn't have, a form to fill
    in by hand — see below), totals and store credit, a cover photo per book, and only
    *then* the buyer's name, invoice carrier, payment method (required) and a free-text note. The shop wants the books and the money settled
    before asking who's paying. The name is validated on submit, not on lookup.
-3. **Done** — write result, and any cover photos not yet saved. If the write failed or can't
+   The name is **pre-filled** (owner, 2026-12-15): the invoice carrier if one is entered,
+   else `顧客` + 4 random digits (new per order). It follows the carrier while it is still the
+   auto value (`nameIsAuto`); once staff type their own name it is left alone, and clearing
+   it brings the auto value back.
+4. **Done** — write result, and any cover photos not yet saved. If the write failed or can't
    be confirmed, the order is also drawn to a PNG (`receiptImage.ts`, plain canvas text —
    a page can't screenshot itself) and shown with a 存結帳資料截圖 button, so the sale isn't
    lost with the tab. The image is rendered *before* the button is tapped: saving goes through
    the same share sheet as the covers and must start inside the tap. 開始下一單 asks first while
    it is unsaved.
+
+Every screen has its back/next buttons **both under the heading and at the bottom**, plus a
+1-2-3 step indicator (owner asked for them to be prominent and easy to find). The buttons
+are bound by `data-nav`, not id, because each exists twice; the two submit buttons are kept
+in the same state through `submitButtons()`.
+
+### Goods (`goods.ts`)
+
+Source: the owner's goods sheet, tab `gid=975284688` (its first row says it is the tab "給結帳
+系統抓"), fetched as CSV like the catalogue. It is a sheet laid out for people, with no usable
+header row and sub-heading rows in between (`庫存 / 12/11 進 / 銷售統計`), so it is read **by
+position**: A category, B 品號, C 品名, D 售價 (`NT$110`). A row counts only with a code, a
+name and a positive whole price. Zero items parsed throws — a moved column should be loud.
+Columns E+ are the owner's stock tracking; the app never reads or writes them.
+
+A goods line rides the same `CatalogBook` shape with `isGoods: true` (`isbn` = 品號,
+`condition` = category, never used), so pricing, the sheet write, the Done screen and the
+receipt image all work unchanged. In the checkout sheet a goods row gets 品號 in **F (ISBN)**
+and the name in G — owner's choice, so the manager can match it back to the goods sheet.
+Hand-entered goods have no code, F stays empty. Goods count toward the total
+(`goodsSubtotal`) but **never toward the store-credit threshold**, which is used books only.
+No cover photo for goods. No extra note mark either.
 
 ### Books the catalogue doesn't have
 
@@ -107,17 +137,25 @@ payload means changing both.
 - Writing a value replaces whatever formula was in that cell. That's fine for per-row
   formulas, but in a column filled by an `ARRAYFORMULA` it breaks the whole column, so the
   script checks B/H/M/P first and refuses the order if it finds one. `testConnection()`
-  reports the next rows, the secret's length and last four characters, and whether the target
-  cells hold formulas.
-- 備註 is written as plain text, so a note beginning with `=` is never evaluated.
+  reports the next rows, the names in `PASSWORDS` (never the passwords), and whether the
+  target cells hold formulas.
+- **Every text cell is written with `writeText_`** — 姓名, carrier, ISBN/品號, 商品, 備註. It sets
+  `@` format and writes a `RichTextValue`, which Sheets always stores as literal text, so a
+  name or goods title typed as `=IMPORTXML(…)` is shown, never evaluated (formula injection).
+  `setValue` on an `=`-string makes a formula even in an `@` cell, so don't go back to it.
 - **Store credit goes into 備註 automatically**, as `贈 300 元購書金編號` (spaces around the amount, owner 2026-12-15) — the manager types the
-  voucher number after 編號 in the sheet later. It is composed in the browser (`composeNote`)
-  and always placed **last**, after the operator's own note and a `；`, so the number can be
-  typed straight at the end of the cell. The note field is capped at 400 characters so the
-  `.gs`'s 500-character cut can never chop the credit text off.
+  voucher number after 編號 in the sheet later.
+- **The note is assembled by the `.gs`** (v5): operator's note → `結帳：<name>` → credit text,
+  joined with `；`. The payload sends `note` (what the operator typed) and `creditNote`
+  separately; the cashier's name comes from the password, server-side, so the till can't
+  claim to be someone else. Credit is always **last** so the manager types the number
+  straight at the end of the cell; the operator's part is cut to 400 characters first so it
+  can't push the credit text out. The response carries the final `note`, which the Done
+  screen shows; on a failed write the browser rebuilds it with the same rule (`composeNote`)
+  for the receipt image.
 - **Manually entered books get no extra mark** — they carry the same order note as every other
   row. They used to get `進貨無此書` via `item.note` (API v3); the owner asked to drop it on
-  2026-12-15. The `.gs` still supports `item.note`, the frontend just never sends it.
+  2026-12-15, and v5 dropped `item.note` altogether.
 
 - **The carrier is written as text.** It starts with `/`, which Google otherwise takes for the
   start of a formula and renders as `#ERROR!`.
@@ -134,25 +172,43 @@ payload means changing both.
   Below version 2 is an error that says the books *were* written and must not be resubmitted.
   Versions 2–3 wrote everything that matters, so the order shows as done with yellow warnings:
   v2 ignores per-item notes (unused now), and anything below v4 overwrote column A's formula.
+  **v5 (2026-12-15) is required** (`REQUIRED_API_VERSION`): passwords from Script Properties,
+  the note assembled server-side, and 購買日期 with the time, `yyyy/MM/dd HH:mm`, with that
+  cell's number format set to match (a date-only column format would hide the time). An older
+  deployment doesn't know the passwords and answers 密鑰不符, which the till explains.
 - ISBN is written with a text number format. Without it Google turns a 13-digit ISBN into
   `9.78986E+12`.
 
-## 密鑰不符 and the settings screen
+## Login (passwords, 2026-12-15)
 
-On 2026-11-20 every write started failing with 密鑰不符; re-entering URL and secret on the till
-fixed it. The likely cause is the redeploy routine itself: pasting a new `.gs` wipes
-`SHARED_SECRET`, and it was re-typed differently from what the till holds. Defences:
+Staff no longer paste the `/exec` URL and a shared secret. The owner sets one password per
+person; the till asks for it once and remembers it.
 
-- Both sides strip whitespace, newlines and zero-width characters before comparing
-  (`cleanSecret` in `sheet.ts`, `cleanSecret_` in the `.gs` — same rule, change together).
-- Settings shows the stored secret's length and last four characters; `testConnection()` in the
-  Apps Script editor logs the same, so the two can be compared without revealing either.
-- Settings has 測試連線, a read-only `doGet` call reporting URL / secret / version / next row.
-  Don't tell staff to open the `/exec` URL in a browser to test: without a secret it can only
-  say so (doGet now explains that), and a phone browser signed into several Google accounts
-  loops on redirects. `fetch` sends no Google cookies, so the button is immune.
-- The secret input has `autocomplete=off` etc. so a password manager can't autofill a different
-  password into it.
+- **The URL is encrypted into the page.** `tools/make-access.mjs` (run by the owner in their
+  own Terminal — it asks for names and passwords with hidden input, reads the URL from the
+  clipboard, never takes either as an argument) encrypts the URL once per password into
+  `src/access.ts`: PBKDF2-SHA256, 600 000 iterations, one shared salt → AES-256-GCM. `--add`
+  appends without invalidating the others. The tool writes no plaintext file; it leaves the
+  `PASSWORDS` JSON on the clipboard for pasting into Script Properties. **Claude never sees
+  the passwords or the URL** — don't ask for them; only `src/access.ts` gets committed.
+- **Script Properties hold the secrets**: `SPREADSHEET_ID` and `PASSWORDS`
+  (`{"password":"name"}`). Pasting a new `.gs` no longer wipes anything — the 11-20
+  密鑰不符 incident was most likely a re-typed `SHARED_SECRET` during exactly that routine.
+- Login (`vault.ts` `unlockUrl`) decrypts the URL, then calls `doGet` to ask the `.gs` whether
+  the password is still valid and whose it is; only then is anything stored (`localStorage`:
+  URL, password, name). Decrypting only proves the password was once issued — **revoking is
+  deleting it from `PASSWORDS`**, effective on the next request.
+- Normalisation is the same in three places (`normalizePassword` in `vault.ts`,
+  `normalizePassword_` in the `.gs`, the tool): NFKC, lowercase, drop whitespace, `-` and
+  zero-width characters. Change all three together. Chinese passwords work.
+- **Minimum length is 6 — the owner's choice, against advice.** The encrypted blobs are
+  public, so a 6-character password can be guessed offline in hours to days (no rate limit
+  applies offline); a guessed password can write until it's removed from `PASSWORDS`. The
+  alternative offered was to leave the URL public and rate-limit guesses in the `.gs`.
+- No password at all: the till still prices orders but can't write; submit explains and the
+  receipt image is offered. The ⚙️ chip in the header shows who is logged in.
+- Don't tell staff to open `/exec` in a browser to test: a phone signed into several Google
+  accounts loops on redirects. 測試連線 uses `fetch`, which sends no Google cookies.
 
 ## Security posture — read before changing anything here
 
@@ -165,13 +221,15 @@ hold it together:
   by mistake; the sheet is readable by anyone with the link and carries 姓名, 信箱, 會員編號 and
   成本, so publishing the ID in a public repo exposed customer data. Treat that ID as leaked
   (it is in this repo's git history) — the real remedy is the sheet's sharing setting.
-- **The Web App URL and the shared secret never enter the repo, a commit, or a screenshot.**
-  They live only in the till device's `localStorage`. Together they are the write credential.
+- **The Web App URL and the passwords never enter the repo in plain text.** The URL is in
+  `src/access.ts` only encrypted (see Login); passwords live in Script Properties and in each
+  till's `localStorage`.
 - **The catalogue sheet ID is unavoidably public** (`catalog.ts`) — the browser fetches it
   directly. That sheet carries 庫存數量 and 累積銷售, which the website doesn't publish. Any
   client-side design has this property; moving it would mean adding a backend.
-- `checkout_append.gs` **fails closed**: unfilled `SPREADSHEET_ID` or `SHARED_SECRET` throws
-  rather than running, so a half-configured deploy can't become an open endpoint.
+- `checkout_append.gs` **fails closed**: a missing or unparsable `SPREADSHEET_ID` /
+  `PASSWORDS` property throws rather than running, so a half-configured deploy can't become
+  an open endpoint.
 - The write path can only **append**. `findWritableRows_` takes rows where ISBN and 商品 are
   both empty, so existing orders are never overwritten, nothing is deleted, and no sheet
   content is returned to the caller. A leaked credential means junk rows, not data loss or

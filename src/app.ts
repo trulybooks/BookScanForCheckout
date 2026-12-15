@@ -2,9 +2,11 @@ import { ScannerService, ScanTarget } from './scanner.js';
 import { UIUtils } from './utils.js';
 import { Catalog, CatalogBook, normalizeISBN } from './catalog.js';
 import { calculateTotals, OrderLine, OrderTotals } from './pricing.js';
-import { getWebAppUrl, getSecret, saveSettings, submitOrder, testConnection, cleanSecret, describeSecret, OrderItem, OrderInfo, SubmitOutcome, PAYMENT_OPTIONS, PaymentMethod } from './sheet.js';
+import { getWebAppUrl, getSecret, getCashier, isLoggedIn, saveLogin, clearLogin, submitOrder, testConnection, OrderItem, OrderInfo, SubmitOutcome, PAYMENT_OPTIONS, PaymentMethod } from './sheet.js';
+import { unlockUrl, accessConfigured } from './vault.js';
 import { CoverPhoto, nameCoverFile, saveCoversToDevice } from './coverPhoto.js';
 import { renderReceipt } from './receiptImage.js';
+import { GoodsCatalog, GoodsItem, parsePrice } from './goods.js';
 
 /** 表單上的一列書。查詢前只有店員輸入的內容。 */
 interface BookRow {
@@ -57,6 +59,48 @@ function manualBook(m: ManualEntry | undefined): CatalogBook | null {
 
 const MAX_QUANTITY = 99;
 
+/** 商品表上沒有的商品：店員手打品名與售價。 */
+interface CustomGoods {
+	id: number;
+	name: string;
+	/** 保留輸入框的原始字串，驗證在 customGoodsBook() 做 */
+	price: string;
+	quantity: number;
+}
+
+/** 商品表的一項，借 CatalogBook 的形狀走完計價、寫入、截圖。F 欄寫品號。 */
+const goodsBook = (g: GoodsItem): CatalogBook => ({
+	isbn: g.code,
+	title: g.name,
+	author: '',
+	price: g.price,
+	condition: g.category,
+	isUsed: false,
+	isGoods: true
+});
+
+/** 手打的商品：品名、售價都填好才算數。沒有品號，F 欄留空。 */
+function customGoodsBook(c: CustomGoods): CatalogBook | null {
+	const name = c.name.trim();
+	const price = parsePrice(c.price);
+	if (!name || price === null || price > MAX_MANUAL_PRICE) return null;
+	return { isbn: '', title: name, author: '', price, condition: '商品・手動', isUsed: false, isGoods: true };
+}
+
+const isBlankCustom = (c: CustomGoods) => !c.name.trim() && !c.price.trim();
+
+/** 「顧客4827」：1000–9999 的隨機數字，只是讓同一天的單分得出來，不保證唯一。 */
+const randomCustomerName = () => `顧客${1000 + Math.floor(Math.random() * 9000)}`;
+
+/** 商品數量 0–99。0 就是沒買。 */
+const clampGoodsQty = (raw: unknown): number => {
+	const n = Math.floor(Number(raw));
+	return Number.isFinite(n) ? Math.min(MAX_QUANTITY, Math.max(0, n)) : 0;
+};
+
+/** 搜尋用：去空白、轉小寫 */
+const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+
 /** 店員輸入的數量轉成 1–99 的整數；空白或亂打都退回 1。 */
 const clampQuantity = (raw: unknown): number => {
 	const n = Math.floor(Number(raw));
@@ -75,14 +119,24 @@ const money = (n: number) => `NT$ ${n.toLocaleString('en-US')}`;
 const creditNote = (credit: number) => (credit > 0 ? `贈 ${credit} 元購書金編號` : '');
 
 /** 備註：店員寫的 → 購書金。購書金永遠最後，店長接著補編號。 */
-const composeNote = (credit: number, typed: string) =>
-	[typed.trim(), creditNote(credit)].filter(Boolean).join('；');
+/**
+ * 備註：店員寫的 → 結帳：名字 → 購書金。真正寫進試算表的由 Apps Script 依同樣順序組
+ * （結帳人它自己依密碼查），這裡組只是為了寫入前後在畫面與截圖上顯示。
+ */
+const composeNote = (typed: string, cashier: string, credit: string) =>
+	[typed.trim(), cashier && `結帳：${cashier}`, credit].filter(Boolean).join('；');
 
 class CheckoutApp {
 	private scanner = new ScannerService();
 	private catalog = new Catalog();
+	private goods = new GoodsCatalog();
 
 	private rows: BookRow[] = [];
+	/** 商品表上的品項買了幾個，品號 → 數量。0 或沒有 key 都是沒買 */
+	private goodsQty = new Map<string, number>();
+	private customGoods: CustomGoods[] = [];
+	private nextCustomId = 1;
+	private goodsQuery = '';
 	private nextRowId = 1;
 	private scanInto: ScanInto | null = null;
 
@@ -96,8 +150,6 @@ class CheckoutApp {
 	 * saveAllPhotos 結束時會重畫明細，把按鈕狀態重設回來。
 	 */
 	private submitting = false;
-	/** 送出時店員打的備註原文，用來幫手動的書組它那一列的備註 */
-	private pendingTypedNote = '';
 	/**
 	 * 店員已經被提醒過漏拍封面、選擇照樣送出。不用 confirm() 對話框問：對話框停留
 	 * 超過 iOS 的手勢時限（約一秒），接著要叫的分享選單（存封面）就會被拒絕。
@@ -109,12 +161,22 @@ class CheckoutApp {
 	 * ——在點擊裡才開始畫，等待畫圖的時間可能讓 iOS 判定手勢過期。
 	 */
 	private receipt: { file: File; url: string; saved: boolean } | null = null;
+	/**
+	 * 這一單的預設顧客名，「顧客」加 4 位隨機數字。每單換一個。
+	 * 購買人姓名欄先填這個；填了發票載具就改用載具號碼（店主 2026-12-15 要求）。
+	 */
+	private defaultCustomer = randomCustomerName();
+	/** 姓名欄裡現在這個值是不是自動填的。店員自己改過就是 false，之後不再覆蓋 */
+	private nameIsAuto = true;
 
 	constructor() {
 		this.bindEvents();
 		this.fillPaymentOptions();
 		this.addRow();
 		this.loadCatalog();
+		this.renderLoginChip();
+		// 還沒登入就直接跳出登入畫面
+		if (!isLoggedIn()) this.openLogin();
 	}
 
 	private fillPaymentOptions(): void {
@@ -129,14 +191,23 @@ class CheckoutApp {
 
 	private async loadCatalog(): Promise<void> {
 		const status = document.getElementById('catalog-status');
-		try {
-			await this.catalog.load();
-			if (status) status.textContent = `書目 ${this.catalog.size} 筆・已更新`;
-		} catch (error) {
-			console.error(error);
-			if (status) status.textContent = '書目載入失敗，請檢查網路後重新整理';
+		// 書目和商品表各自載入，一邊壞掉不拖累另一邊
+		const [books, goods] = await Promise.allSettled([this.catalog.load(), this.goods.load()]);
+		if (books.status === 'rejected') {
+			console.error(books.reason);
 			UIUtils.showToast('書目載入失敗，無法查詢定價', 5000);
 		}
+		if (goods.status === 'rejected') {
+			console.error(goods.reason);
+			UIUtils.showToast('商品表載入失敗，商品只能手動輸入', 5000);
+		}
+		if (status) {
+			status.textContent = [
+				books.status === 'fulfilled' ? `書目 ${this.catalog.size} 筆` : '書目載入失敗',
+				goods.status === 'fulfilled' ? `商品 ${this.goods.size} 項` : '商品表載入失敗'
+			].join('・') + (books.status === 'fulfilled' && goods.status === 'fulfilled' ? '・已更新' : '，請檢查網路後重新整理');
+		}
+		this.renderGoods();
 	}
 
 	// ======================== 表單 ========================
@@ -220,13 +291,10 @@ class CheckoutApp {
 
 		// 購買人資訊改到確認畫面、看完書與金額之後才填，這裡只檢查書。
 		// 兩欄都空的列當成沒填，直接略過，不要因此擋住整單
+		// 一本都沒填也可以往下走：這一單可能只買商品（店主確認）
 		const filled = this.rows.filter(r => r.isbn.trim() !== '' || r.title.trim() !== '');
-		if (filled.length === 0) {
-			this.showFormError('至少要填一本書的 ISBN 或書名。');
-			return;
-		}
 
-		if (!this.catalog.isLoaded) {
+		if (filled.length > 0 && !this.catalog.isLoaded) {
 			this.showFormError('書目還沒載入完成，請稍候再試。');
 			return;
 		}
@@ -242,19 +310,234 @@ class CheckoutApp {
 		}
 
 		this.rows = filled;
+		document.getElementById('goods-error')?.classList.add('hidden');
+		this.renderGoods();
+		this.renderCustomGoods();
+		this.switchView('view-goods');
+	}
+
+	/** 從商品回到填書。書全部沒填時 rows 是空的，補一列空白的讓店員有地方打字。 */
+	private backToForm(): void {
+		if (this.rows.length === 0) this.addRow();
+		else this.renderRows();
+		this.switchView('view-form');
+	}
+
+	// ======================== 其他商品 ========================
+
+	/** 已選的商品（數量 > 0 的表上品項，加上填完整的手打商品），用來算錢、寫入。 */
+	private goodsLines(): OrderLine[] {
+		const lines: OrderLine[] = [];
+		for (const item of this.goods.all) {
+			const quantity = this.goodsQty.get(item.code) ?? 0;
+			if (quantity > 0) lines.push({ book: goodsBook(item), quantity });
+		}
+		for (const c of this.customGoods) {
+			const book = customGoodsBook(c);
+			if (book) lines.push({ book, quantity: c.quantity });
+		}
+		return lines;
+	}
+
+	private renderGoods(): void {
+		const list = document.getElementById('goods-list');
+		if (!list) return;
+
+		if (!this.goods.isLoaded) {
+			list.innerHTML = `<p class="review-note">商品表載入中…（載入失敗的話，用下面「表上沒有的商品」手動加）</p>`;
+			this.renderGoodsSummary();
+			return;
+		}
+
+		const q = norm(this.goodsQuery);
+		const shown = this.goods.all.filter(g => !q || norm(g.name).includes(q) || norm(g.code).includes(q));
+		if (shown.length === 0) {
+			list.innerHTML = `<p class="review-note">找不到「${UIUtils.escapeHtml(this.goodsQuery)}」。表上沒有的話，用下面「表上沒有的商品」手動加。</p>`;
+			this.renderGoodsSummary();
+			return;
+		}
+
+		const categories = [...new Set(shown.map(g => g.category))];
+		list.innerHTML = categories.map(cat => `
+			<div class="books-head"><span class="eyebrow">${UIUtils.escapeHtml(cat)}</span></div>
+			${shown.filter(g => g.category === cat).map(g => {
+				const qty = this.goodsQty.get(g.code) ?? 0;
+				return `
+					<div class="goods-item${qty > 0 ? ' goods-item--on' : ''}">
+						<span class="goods-main">
+							<span class="goods-name">${UIUtils.escapeHtml(g.name)}</span>
+							<span class="goods-meta">${UIUtils.escapeHtml(g.code)}・${money(g.price)}</span>
+						</span>
+						<span class="qty">
+							<button class="qty-btn" data-goods-step="-1" data-code="${UIUtils.escapeAttr(g.code)}" aria-label="${UIUtils.escapeAttr(g.name)} 減一" ${qty <= 0 ? 'disabled' : ''}>−</button>
+							<input type="number" class="qty-input" data-goods-qty="${UIUtils.escapeAttr(g.code)}" value="${qty}"
+								min="0" max="${MAX_QUANTITY}" inputmode="numeric" aria-label="${UIUtils.escapeAttr(g.name)} 數量">
+							<button class="qty-btn" data-goods-step="1" data-code="${UIUtils.escapeAttr(g.code)}" aria-label="${UIUtils.escapeAttr(g.name)} 加一" ${qty >= MAX_QUANTITY ? 'disabled' : ''}>＋</button>
+						</span>
+					</div>`;
+			}).join('')}`).join('');
+
+		list.querySelectorAll<HTMLButtonElement>('[data-goods-step]').forEach(btn => {
+			btn.addEventListener('click', () => {
+				const code = btn.dataset.code ?? '';
+				this.goodsQty.set(code, clampGoodsQty((this.goodsQty.get(code) ?? 0) + Number(btn.dataset.goodsStep)));
+				this.renderGoods();
+			});
+		});
+		list.querySelectorAll<HTMLInputElement>('input[data-goods-qty]').forEach(input => {
+			const code = input.dataset.goodsQty ?? '';
+			// 打字時只更新小計、不重畫，游標才不會跳走；離開欄位再整理成 0–99
+			input.addEventListener('input', () => {
+				if (input.value.trim() === '') return;
+				this.goodsQty.set(code, clampGoodsQty(input.value));
+				this.renderGoodsSummary();
+			});
+			input.addEventListener('change', () => {
+				this.goodsQty.set(code, clampGoodsQty(input.value));
+				this.renderGoods();
+			});
+		});
+
+		this.renderGoodsSummary();
+	}
+
+	private addCustomGoods(): void {
+		this.customGoods.push({ id: this.nextCustomId++, name: '', price: '', quantity: 1 });
+		this.renderCustomGoods();
+		const last = this.customGoods[this.customGoods.length - 1];
+		(document.querySelector(`input[data-custom="name"][data-cid="${last.id}"]`) as HTMLInputElement | null)?.focus();
+	}
+
+	private renderCustomGoods(): void {
+		const box = document.getElementById('custom-goods');
+		if (!box) return;
+
+		box.innerHTML = this.customGoods.map((c, i) => `
+			<div class="book-row">
+				<div class="book-row-head">
+					<span class="book-row-no">${i + 1}</span>
+					<button class="book-row-remove" data-custom-remove="${c.id}" aria-label="移除第 ${i + 1} 項">✕</button>
+				</div>
+				<div class="manual-grid">
+					<label class="field manual-wide">
+						<span class="field-label">品名 ＊</span>
+						<input type="text" class="input-text" data-custom="name" data-cid="${c.id}"
+							value="${UIUtils.escapeAttr(c.name)}" required autocomplete="off">
+					</label>
+					<label class="field">
+						<span class="field-label">售價 ＊</span>
+						<input type="number" class="input-text" data-custom="price" data-cid="${c.id}"
+							value="${UIUtils.escapeAttr(c.price)}" required min="1" max="${MAX_MANUAL_PRICE}" step="1"
+							inputmode="numeric" placeholder="NT$">
+					</label>
+					<div class="field">
+						<span class="field-label">數量</span>
+						<span class="qty">
+							<button class="qty-btn" data-custom-step="-1" data-cid="${c.id}" aria-label="減一" ${c.quantity <= 1 ? 'disabled' : ''}>−</button>
+							<input type="number" class="qty-input" data-custom="quantity" data-cid="${c.id}" value="${c.quantity}"
+								min="1" max="${MAX_QUANTITY}" inputmode="numeric" aria-label="第 ${i + 1} 項的數量">
+							<button class="qty-btn" data-custom-step="1" data-cid="${c.id}" aria-label="加一" ${c.quantity >= MAX_QUANTITY ? 'disabled' : ''}>＋</button>
+						</span>
+					</div>
+				</div>
+			</div>`).join('');
+
+		box.querySelectorAll<HTMLInputElement>('input[data-custom]').forEach(input => {
+			const c = this.customGoods.find(x => x.id === Number(input.dataset.cid));
+			if (!c) return;
+			const field = input.dataset.custom;
+			input.addEventListener('input', () => {
+				if (field === 'name') c.name = input.value;
+				else if (field === 'price') c.price = input.value;
+				else if (input.value.trim() !== '') c.quantity = clampQuantity(input.value);
+				this.renderGoodsSummary();
+			});
+			if (field === 'quantity') {
+				input.addEventListener('change', () => {
+					c.quantity = clampQuantity(input.value);
+					this.renderCustomGoods();
+				});
+			}
+		});
+		box.querySelectorAll<HTMLButtonElement>('[data-custom-step]').forEach(btn => {
+			btn.addEventListener('click', () => {
+				const c = this.customGoods.find(x => x.id === Number(btn.dataset.cid));
+				if (!c) return;
+				c.quantity = clampQuantity(c.quantity + Number(btn.dataset.customStep));
+				this.renderCustomGoods();
+			});
+		});
+		box.querySelectorAll<HTMLButtonElement>('[data-custom-remove]').forEach(btn => {
+			btn.addEventListener('click', () => {
+				this.customGoods = this.customGoods.filter(x => x.id !== Number(btn.dataset.customRemove));
+				this.renderCustomGoods();
+			});
+		});
+
+		this.renderGoodsSummary();
+	}
+
+	private renderGoodsSummary(): void {
+		const box = document.getElementById('goods-summary');
+		if (!box) return;
+		const lines = this.goodsLines();
+		const count = lines.reduce((n, l) => n + l.quantity, 0);
+		const subtotal = lines.reduce((n, l) => n + l.book.price * l.quantity, 0);
+		const incomplete = this.customGoods.filter(c => !isBlankCustom(c) && !customGoodsBook(c)).length;
+		box.innerHTML = `
+			<div class="total-line total-line--main"><span>已選商品 ${count} 件</span><span>${money(subtotal)}</span></div>
+			${incomplete > 0 ? `<p class="credit-hint credit-hint--warn">有 ${incomplete} 項手動商品還沒填完（品名、售價都要填）</p>` : ''}`;
+	}
+
+	/** 商品選完，進確認明細。 */
+	private goToReview(): void {
+		const error = document.getElementById('goods-error');
+		// 品名、售價都空的手動列當成沒填，直接拿掉；填一半的要擋下來
+		this.customGoods = this.customGoods.filter(c => !isBlankCustom(c));
+		this.renderCustomGoods();
+		const incomplete = this.customGoods.filter(c => !customGoodsBook(c)).length;
+		const message = incomplete > 0
+			? `有 ${incomplete} 項手動商品還沒填完，品名和售價都要填（不要的話按 ✕ 移除）。`
+			: this.rows.length === 0 && this.goodsLines().length === 0
+				? '這一單沒有書也沒有商品。要加書請按「上一步：書」。'
+				: '';
+		if (message) {
+			if (error) {
+				error.textContent = message;
+				error.classList.remove('hidden');
+			}
+			return;
+		}
+		error?.classList.add('hidden');
+
 		this.missingPhotosAcknowledged = false;
 		document.getElementById('review-error')?.classList.add('hidden');
+		this.syncDefaultName();
 		this.renderReview();
 		this.switchView('view-review');
+	}
+
+	/**
+	 * 姓名欄還是自動值（或空著）時，依載具重算：有載具用載具，沒有用「顧客＋隨機數字」。
+	 * 店員自己打過姓名就不動。
+	 */
+	private syncDefaultName(): void {
+		const nameInput = document.getElementById('input-name') as HTMLInputElement | null;
+		const carrier = (document.getElementById('input-carrier') as HTMLInputElement | null)?.value.trim() ?? '';
+		if (!nameInput) return;
+		if (nameInput.value.trim() === '') this.nameIsAuto = true;
+		if (!this.nameIsAuto) return;
+		nameInput.value = carrier || this.defaultCustomer;
 	}
 
 	// ======================== 確認 ========================
 
 	/** 目前已選定的書，用來算錢。 */
-	private selectedLines(): (OrderLine & { manual: boolean })[] {
-		return this.rows
-			.map(r => ({ book: this.rowBook(r), quantity: r.quantity, manual: !!r.manual }))
-			.filter((l): l is OrderLine & { manual: boolean } => l.book !== null);
+	private selectedLines(): OrderLine[] {
+		const books = this.rows
+			.map(r => ({ book: this.rowBook(r), quantity: r.quantity }))
+			.filter((l): l is OrderLine => l.book !== null);
+		return [...books, ...this.goodsLines()];
 	}
 
 	/** 這一列要賣的書：查到的選中那本，或店長手動填完整的資料。 */
@@ -344,7 +627,7 @@ class CheckoutApp {
 						${this.photoBlock(row)}
 					</div>
 				</div>`;
-		}).join('');
+		}).join('') + this.goodsReviewCard();
 
 		list.querySelectorAll<HTMLButtonElement>('[data-photo]').forEach(btn => {
 			btn.addEventListener('click', () => this.takePhoto(Number(btn.dataset.photo)));
@@ -406,6 +689,27 @@ class CheckoutApp {
 		this.renderTotals();
 	}
 
+	/** 確認畫面上的商品清單，只顯示不編輯；要改就回上一步。 */
+	private goodsReviewCard(): string {
+		const lines = this.goodsLines();
+		if (lines.length === 0) return '';
+		return `
+			<div class="review-item review-item--goods">
+				<span class="review-no">＋</span>
+				<div class="review-body">
+					<p class="review-typed">其他商品（要修改請按「上一步：商品」）</p>
+					<ul class="result-books">
+						${lines.map(({ book: b, quantity }) => `
+							<li>
+								<span class="result-book-title">${UIUtils.escapeHtml(b.title)}${quantity > 1 ? ` <b class="result-qty">×${quantity}</b>` : ''}</span>
+								<span class="tag">${UIUtils.escapeHtml(b.condition)}</span>
+								<span class="result-book-price">${money(b.price * quantity)}</span>
+							</li>`).join('')}
+					</ul>
+				</div>
+			</div>`;
+	}
+
 	private qtyBlock(row: BookRow, i: number): string {
 		return `
 			<div class="qty">
@@ -419,7 +723,6 @@ class CheckoutApp {
 
 	private renderTotals(): void {
 		const box = document.getElementById('totals');
-		const submit = document.getElementById('btn-submit') as HTMLButtonElement | null;
 		if (!box) return;
 
 		const lines = this.selectedLines();
@@ -431,6 +734,7 @@ class CheckoutApp {
 		box.innerHTML = `
 			<div class="total-line"><span>新書小計</span><span>${money(t.newSubtotal)}</span></div>
 			<div class="total-line"><span>舊書小計</span><span>${money(t.usedSubtotal)}</span></div>
+			${t.goodsSubtotal > 0 ? `<div class="total-line"><span>其他商品小計</span><span>${money(t.goodsSubtotal)}</span></div>` : ''}
 			<div class="total-line total-line--main"><span>應付總額</span><span>${money(t.total)}</span></div>
 			<div class="credit">
 				<span class="credit-label">贈送購物金</span>
@@ -444,22 +748,29 @@ class CheckoutApp {
 		const hint = document.getElementById('note-auto');
 		if (hint) {
 			const parts: string[] = [];
-			if (t.credit > 0) parts.push(`備註最後會加上「${creditNote(t.credit)}」，編號請店長在試算表補上`);
+			if (getCashier()) parts.push(`備註會加上「結帳：${getCashier()}」`);
+			if (t.credit > 0) parts.push(`最後加上「${creditNote(t.credit)}」，編號請店長在試算表補上`);
 			hint.textContent = parts.length ? `送出時自動處理：${parts.join('；')}` : '';
 			hint.classList.toggle('hidden', parts.length === 0);
 		}
 
-		if (submit) {
+		// 有拍封面時，按鈕直接寫明「送出並存」：按一次就會先存照片再送單
+		const photosToSave = this.unsavedPhotoCount();
+		const save = photosToSave > 0 ? `並存 ${photosToSave} 張封面` : '';
+		const warned = this.missingPhotosAcknowledged && this.rowsMissingPhoto().length > 0;
+		const label = pending > 0
+			? `還有 ${pending} 本未選擇`
+			: incomplete > 0 ? `還有 ${incomplete} 本資料未填完`
+			: warned ? `仍要送出${save}` : save ? `送出${save}` : '確認送出';
+		// 頁首、頁尾各一顆送出鍵，狀態要一致
+		this.submitButtons().forEach(submit => {
 			submit.disabled = pending > 0 || incomplete > 0 || lines.length === 0;
-			// 有拍封面時，按鈕直接寫明「送出並存」：按一次就會先存照片再送單
-			const photosToSave = this.unsavedPhotoCount();
-			const save = photosToSave > 0 ? `並存 ${photosToSave} 張封面` : '';
-			const warned = this.missingPhotosAcknowledged && this.rowsMissingPhoto().length > 0;
-			submit.textContent = pending > 0
-				? `還有 ${pending} 本未選擇`
-				: incomplete > 0 ? `還有 ${incomplete} 本資料未填完`
-				: warned ? `仍要送出${save}` : save ? `送出${save}` : '確認送出';
-		}
+			submit.textContent = label;
+		});
+	}
+
+	private submitButtons(): HTMLButtonElement[] {
+		return Array.from(document.querySelectorAll<HTMLButtonElement>('[data-nav="submit"]'));
 	}
 
 	// ======================== 送出 ========================
@@ -497,12 +808,9 @@ class CheckoutApp {
 			name,
 			carrier: (document.getElementById('input-carrier') as HTMLInputElement)?.value.trim() ?? '',
 			payment: payment as PaymentMethod,
-			note: composeNote(
-				calculateTotals(lines).credit,
-				(document.getElementById('input-note') as HTMLTextAreaElement)?.value ?? ''
-			)
+			note: (document.getElementById('input-note') as HTMLTextAreaElement)?.value.trim() ?? '',
+			creditNote: creditNote(calculateTotals(lines).credit)
 		};
-		this.pendingTypedNote = (document.getElementById('input-note') as HTMLTextAreaElement)?.value ?? '';
 
 		if (this.submitting) return;
 		this.submitting = true;
@@ -513,14 +821,15 @@ class CheckoutApp {
 		}
 	}
 
-	private async submitOrderFlow(lines: (OrderLine & { manual: boolean })[], order: OrderInfo): Promise<void> {
+	private async submitOrderFlow(lines: OrderLine[], order: OrderInfo): Promise<void> {
 		// 先把這一單的封面一次存進相簿，再送出。順序不能反：分享選單只能在點擊後馬上叫，
 		// 等完寫入試算表的網路請求，iOS 就不讓叫了。取消或失敗都照樣送單，完成頁可以補存。
 		await this.saveAllPhotos();
 
 		const totals = calculateTotals(lines);
 		const credit = totals.credit;
-		// 手動輸入的書跟其他書一樣沿用整單的備註，不另外標記（店主 2026-12-15 要求拿掉「進貨無此書」）
+		// 手動輸入的書跟其他書一樣沿用整單的備註，不另外標記（店主 2026-12-15 要求拿掉「進貨無此書」）。
+		// 商品也一樣一項一列：F 欄寫品號（手打的沒有就空著），G 欄寫品名
 		const items: OrderItem[] = lines.map(({ book, quantity }) => ({
 			isbn: book.isbn,
 			title: book.title,
@@ -528,25 +837,24 @@ class CheckoutApp {
 			quantity
 		}));
 
-		const submit = document.getElementById('btn-submit') as HTMLButtonElement | null;
-		if (submit) {
+		this.submitButtons().forEach(submit => {
 			submit.disabled = true;
 			submit.textContent = '寫入中…';
-		}
+		});
 
 		const url = getWebAppUrl();
 		const secret = getSecret();
-		const outcome: SubmitOutcome = url
+		const outcome: SubmitOutcome = url && secret
 			? await submitOrder(url, secret, order, items)
-			: { status: 'error', message: '尚未設定 Apps Script 網址，這一單沒有寫進試算表。' };
+			: { status: 'error', message: '這台手機還沒登入，這一單沒有寫進試算表。請按右上角 ⚙️ 登入。' };
 
 		this.renderResult(order, lines, totals, outcome);
 		this.switchView('view-result');
 
-		if (submit) {
+		this.submitButtons().forEach(submit => {
 			submit.disabled = false;
 			submit.textContent = '確認送出';
-		}
+		});
 	}
 
 	private renderResult(
@@ -568,6 +876,11 @@ class CheckoutApp {
 
 		if (title) title.textContent = outcome.status === 'ok' ? '結帳完成' : '結帳完成（請確認寫入）';
 
+		// 寫入成功就顯示 Apps Script 實際寫的備註；否則照同樣規則在這裡組，給人照著補
+		const note = outcome.status === 'ok' && outcome.note
+			? outcome.note
+			: composeNote(order.note, getCashier(), order.creditNote);
+
 		body.innerHTML = `
 			${banner}
 			<div class="result-meta">
@@ -576,12 +889,12 @@ class CheckoutApp {
 				<div><span>購買人</span><b>${UIUtils.escapeHtml(order.name)}</b></div>
 				${order.carrier ? `<div><span>發票載具</span><b>${UIUtils.escapeHtml(order.carrier)}</b></div>` : ''}
 				<div><span>付款方式</span><b>${UIUtils.escapeHtml(order.payment)}</b></div>
-				${order.note ? `<div><span>備註</span><b>${UIUtils.escapeHtml(order.note)}</b></div>` : ''}
+				${note ? `<div><span>備註</span><b id="result-note">${UIUtils.escapeHtml(note)}</b></div>` : ''}
 			</div>
 			<ul class="result-books">
 				${lines.map(({ book: b, quantity }) => `
 					<li>
-						<span class="result-book-title">${UIUtils.escapeHtml(b.title || `ISBN ${b.isbn}`)}${quantity > 1 ? ` <b class="result-qty">×${quantity}</b>` : ''}</span>
+						<span class="result-book-title">${UIUtils.escapeHtml(b.title || `${b.isGoods ? '品號' : 'ISBN'} ${b.isbn}`)}${quantity > 1 ? ` <b class="result-qty">×${quantity}</b>` : ''}</span>
 						<span class="tag${b.isUsed ? ' tag--used' : ''}">${UIUtils.escapeHtml(b.condition || '未註記')}</span>
 						<span class="result-book-price">${money(b.price * quantity)}</span>
 					</li>`).join('')}
@@ -599,7 +912,7 @@ class CheckoutApp {
 			const reason = outcome.status === 'unconfirmed'
 				? '單已送出，但讀不到回應，無法確認是否寫入。'
 				: `沒有寫入試算表：${outcome.message}`;
-			this.prepareReceipt(order, lines, totals, reason);
+			this.prepareReceipt({ ...order, note }, lines, totals, reason);
 		}
 	}
 
@@ -671,7 +984,17 @@ class CheckoutApp {
 		this.rows = [];
 		this.nextRowId = 1;
 		this.addRow();
+		this.goodsQty.clear();
+		this.customGoods = [];
+		this.nextCustomId = 1;
+		this.goodsQuery = '';
+		(document.getElementById('goods-search') as HTMLInputElement).value = '';
+		this.renderGoods();
+		this.renderCustomGoods();
+		document.getElementById('goods-error')?.classList.add('hidden');
 		(document.getElementById('input-name') as HTMLInputElement).value = '';
+		this.defaultCustomer = randomCustomerName();
+		this.nameIsAuto = true;
 		(document.getElementById('input-carrier') as HTMLInputElement).value = '';
 		(document.getElementById('input-payment') as HTMLSelectElement).value = '';
 		(document.getElementById('input-note') as HTMLTextAreaElement).value = '';
@@ -814,6 +1137,7 @@ class CheckoutApp {
 			const value = code.trim().toUpperCase();
 			const input = document.getElementById('input-carrier') as HTMLInputElement | null;
 			if (input) input.value = value;
+			this.syncDefaultName();
 			this.closeScanner();
 			UIUtils.showToast(`已帶入載具 ${value}`, 2000);
 			return;
@@ -848,12 +1172,123 @@ class CheckoutApp {
 		window.scrollTo(0, 0);
 	}
 
+	// ======================== 登入 ========================
+
+	private renderLoginChip(): void {
+		const chip = document.getElementById('cashier-name');
+		if (chip) chip.textContent = isLoggedIn() ? getCashier() || '已登入' : '未登入';
+	}
+
+	private setLoginResult(message: string, kind: 'ok' | 'err' | 'busy'): void {
+		const box = document.getElementById('connection-result');
+		if (!box) return;
+		box.className = `connection-result${kind === 'busy' ? '' : ` connection-result--${kind}`}`;
+		box.textContent = message;
+	}
+
+	private openLogin(): void {
+		const status = document.getElementById('login-status');
+		if (status) {
+			status.textContent = !accessConfigured()
+				? '管理者還沒產生密碼（tools/make-access.mjs），暫時不能登入。沒登入還是可以算帳，但不會寫進試算表。'
+				: isLoggedIn() ? `目前登入：${getCashier() || '（沒有名字）'}` : '這台手機還沒登入。沒登入可以算帳，但不能寫進試算表。';
+		}
+		(document.getElementById('input-password') as HTMLInputElement).value = '';
+		document.getElementById('connection-result')?.classList.add('hidden');
+		document.getElementById('btn-logout')?.classList.toggle('hidden', !isLoggedIn());
+		document.getElementById('btn-test-connection')?.classList.toggle('hidden', !isLoggedIn());
+		UIUtils.showModal('modal-settings');
+	}
+
+	private async login(): Promise<void> {
+		const input = document.getElementById('input-password') as HTMLInputElement;
+		const button = document.getElementById('btn-login') as HTMLButtonElement;
+		const password = input.value.trim();
+		if (!password) {
+			this.setLoginResult('請輸入密碼。', 'err');
+			return;
+		}
+		button.disabled = true;
+		this.setLoginResult('檢查密碼中…（要幾秒鐘）', 'busy');
+		try {
+			const url = await unlockUrl(password);
+			if (!url) {
+				this.setLoginResult('密碼不對。請再確認一次。', 'err');
+				return;
+			}
+			// 解得開只代表這組密碼發過；還要問 Apps Script 它現在是否有效
+			const result = await testConnection(url, password);
+			if (!result.ok) {
+				this.setLoginResult(result.message, 'err');
+				return;
+			}
+			saveLogin(url, password, result.cashier ?? '');
+			this.renderLoginChip();
+			this.renderTotals();
+			UIUtils.hideModal('modal-settings');
+			UIUtils.showToast(`已登入：${result.cashier || '（沒有名字）'}`, 2500);
+		} catch (error) {
+			console.error(error);
+			this.setLoginResult('登入時發生錯誤，請重新整理再試一次。', 'err');
+		} finally {
+			button.disabled = false;
+		}
+	}
+
+	private bindLogin(): void {
+		document.getElementById('btn-settings')?.addEventListener('click', () => this.openLogin());
+		document.getElementById('btn-login')?.addEventListener('click', () => this.login());
+		document.getElementById('input-password')?.addEventListener('keydown', (e) => {
+			if ((e as KeyboardEvent).key === 'Enter') this.login();
+		});
+		document.getElementById('btn-logout')?.addEventListener('click', () => {
+			if (!confirm('登出後，這台手機要重新輸入密碼才能寫入試算表。確定嗎？')) return;
+			clearLogin();
+			this.renderLoginChip();
+			this.renderTotals();
+			this.openLogin();
+		});
+		document.getElementById('btn-test-connection')?.addEventListener('click', async (e) => {
+			const button = e.currentTarget as HTMLButtonElement;
+			button.disabled = true;
+			this.setLoginResult('測試中…', 'busy');
+			try {
+				const result = await testConnection(getWebAppUrl(), getSecret());
+				this.setLoginResult(result.message, result.ok ? 'ok' : 'err');
+			} finally {
+				button.disabled = false;
+			}
+		});
+		document.getElementById('btn-cancel-settings')?.addEventListener('click', () => {
+			UIUtils.hideModal('modal-settings');
+		});
+	}
+
 	private bindEvents(): void {
 		document.getElementById('btn-add-book')?.addEventListener('click', () => this.addRow());
-		document.getElementById('btn-lookup')?.addEventListener('click', () => this.handleLookup());
-		document.getElementById('btn-back-form')?.addEventListener('click', () => this.switchView('view-form'));
-		document.getElementById('btn-submit')?.addEventListener('click', () => this.handleSubmit());
-		document.getElementById('btn-new-order')?.addEventListener('click', () => this.resetOrder());
+		// 上一步／下一步在每個畫面的頁首、頁尾各有一組，所以用 data-nav 綁，不用 id
+		const nav: Record<string, () => void> = {
+			'to-goods': () => this.handleLookup(),
+			'to-form': () => this.backToForm(),
+			'to-review': () => this.goToReview(),
+			'back-goods': () => this.switchView('view-goods'),
+			'submit': () => this.handleSubmit(),
+			'new-order': () => this.resetOrder()
+		};
+		document.querySelectorAll<HTMLButtonElement>('[data-nav]').forEach(btn => {
+			btn.addEventListener('click', () => nav[btn.dataset.nav ?? '']?.());
+		});
+		document.getElementById('btn-add-custom')?.addEventListener('click', () => this.addCustomGoods());
+		// 店員自己打姓名後就不再自動覆蓋；清空的話恢復自動
+		document.getElementById('input-name')?.addEventListener('input', (e) => {
+			this.nameIsAuto = (e.target as HTMLInputElement).value.trim() === '';
+		});
+		document.getElementById('input-name')?.addEventListener('change', () => this.syncDefaultName());
+		document.getElementById('input-carrier')?.addEventListener('input', () => this.syncDefaultName());
+		document.getElementById('goods-search')?.addEventListener('input', (e) => {
+			this.goodsQuery = (e.target as HTMLInputElement).value;
+			this.renderGoods();
+		});
 
 		document.getElementById('input-cover')?.addEventListener('change', (e) => {
 			this.handlePhotoTaken((e.target as HTMLInputElement).files?.[0]);
@@ -866,49 +1301,7 @@ class CheckoutApp {
 		document.getElementById('btn-close-scan')?.addEventListener('click', () => this.closeScanner());
 		document.getElementById('btn-cancel-scan')?.addEventListener('click', () => this.closeScanner());
 
-		const secretInput = document.getElementById('input-secret') as HTMLInputElement | null;
-		const urlInput = document.getElementById('input-webapp-url') as HTMLInputElement | null;
-		const secretHint = document.getElementById('secret-hint');
-		const testResult = document.getElementById('connection-result');
-		const showSecretHint = () => {
-			if (secretHint) secretHint.textContent = `密鑰：${describeSecret(cleanSecret(secretInput?.value ?? ''))}。跟 Apps Script 執行 testConnection() 印出來的對照，要一模一樣。`;
-		};
-		secretInput?.addEventListener('input', showSecretHint);
-
-		document.getElementById('btn-settings')?.addEventListener('click', () => {
-			if (urlInput) urlInput.value = getWebAppUrl();
-			if (secretInput) secretInput.value = getSecret();
-			showSecretHint();
-			if (testResult) { testResult.textContent = ''; testResult.className = 'connection-result hidden'; }
-			UIUtils.showModal('modal-settings');
-		});
-
-		document.getElementById('btn-test-connection')?.addEventListener('click', async (e) => {
-			const button = e.currentTarget as HTMLButtonElement;
-			if (!testResult) return;
-			button.disabled = true;
-			testResult.className = 'connection-result';
-			testResult.textContent = '測試中…';
-			try {
-				const result = await testConnection(urlInput?.value.trim() ?? '', cleanSecret(secretInput?.value ?? ''));
-				testResult.className = `connection-result ${result.ok ? 'connection-result--ok' : 'connection-result--err'}`;
-				testResult.textContent = result.message + (result.ok ? '（還沒按儲存的話，記得按儲存）' : '');
-			} finally {
-				button.disabled = false;
-			}
-		});
-
-		document.getElementById('btn-cancel-settings')?.addEventListener('click', () => {
-			UIUtils.hideModal('modal-settings');
-		});
-
-		document.getElementById('btn-save-settings')?.addEventListener('click', () => {
-			const url = (document.getElementById('input-webapp-url') as HTMLInputElement).value.trim();
-			const secret = cleanSecret((document.getElementById('input-secret') as HTMLInputElement).value);
-			saveSettings(url, secret);
-			UIUtils.hideModal('modal-settings');
-			UIUtils.showToast('設定已儲存');
-		});
+		this.bindLogin();
 	}
 }
 

@@ -1,40 +1,33 @@
 /**
  * 結帳掃描器的寫入端點。
  *
- * ⚠️ 這個檔案在公開的 GitHub repo 裡。**不要把試算表 ID、密鑰或部署網址填進來
- * 之後又提交上去** —— 那等於把它們公開。下面兩個常數請只在 Apps Script 編輯器裡
- * 填寫（那個專案在你自己的 Google 帳號底下，不會公開）。
+ * ⚠️ 這個檔案在公開的 GitHub repo 裡。試算表 ID 和密碼**不寫在程式碼裡**，而是放在
+ * Apps Script 的「指令碼屬性」（專案設定 → 指令碼屬性）。所以更新程式時整份貼上就好，
+ * 不用重填任何一行，也不會不小心把它們提交出去。
  *
- * 部署方式（比照官網 apps_script/tag_submit.gs 的獨立專案做法）：
- * 1. 到 https://script.google.com → 新增專案（不要從 Sheet 的「擴充功能」進入）。
- *    獨立專案可以避開「一個專案只能有一個 doPost」跟試算表既有腳本打架的問題。
+ * 需要的指令碼屬性：
+ *   SPREADSHEET_ID  結帳試算表的 ID（網址 /d/ 與 /edit 中間那段）
+ *   PASSWORDS       密碼清單，JSON：{"密碼": "名字", ...}
+ *                   名字會寫進備註「結帳：名字」。由 tools/make-access.mjs 產生，
+ *                   之後要改名字直接改這裡；要停用某組密碼，把那一項刪掉就好，立即生效。
+ *
+ * 第一次部署：
+ * 1. https://script.google.com → 新增專案（不要從 Sheet 的「擴充功能」進入）。
  * 2. 把這個檔案整個貼進去，取代預設的 Code.gs。
- * 3. 填好 SPREADSHEET_ID 與 SHARED_SECRET（見下方說明）。
- * 4. 先按執行鈕跑一次 testConnection()，確認找得到分頁、也看得到會寫在第幾列。
- *    這個測試是唯讀的，不會動到任何資料。
- *    - 第一次會跳授權，選自己的 Google 帳號。
- *    - 出現「Google 尚未驗證這個應用程式」時，點「進階」→「前往…（不安全）」。
- *      自己寫、沒送審的腳本都會這樣，屬正常。
- * 5. 部署 → 新增部署作業 → 網頁應用程式：
- *    - 執行身分：我
- *    - 誰可以存取：任何人
- * 6. 把拿到的 .../exec 網址與 SHARED_SECRET 填進掃描器右上角的 ⚙️ 設定。
- * 7. ⚠️ 之後改了這個檔案，要「管理部署作業」→ 編輯 → 版本選「新版本」→ 部署，
- *    網址才會套用新程式碼。改完不會自動生效。
+ * 3. 專案設定（齒輪）→ 指令碼屬性 → 加上 SPREADSHEET_ID、PASSWORDS。
+ * 4. 跑一次 testConnection()，確認找得到分頁、密碼清單讀得到。這個測試是唯讀的。
+ *    - 第一次會跳授權；出現「Google 尚未驗證這個應用程式」時點「進階」→「前往…」。
+ * 5. 部署 → 新增部署作業 → 網頁應用程式：執行身分「我」、誰可以存取「任何人」。
+ * 6. 拿到的 …/exec 網址交給 tools/make-access.mjs 加密進網頁（網址本身不進 repo）。
  *
- * 資安限制（請知道這個端點的實際保護強度）：
- * 「誰可以存取：任何人」代表這是無認證端點，任何人拿到網址都能呼叫。SHARED_SECRET
- * 讓「只知道網址」不足以寫入，但它必須存在店員的瀏覽器裡，所以能打開那台裝置的人
- * 就拿得到。這個架構（公開靜態網頁 + Apps Script）做不到更強的認證。
- * 實際的損害上限是「被灌入垃圾列」：腳本只寫 ISBN 與商品都空白的列，不覆蓋既有
- * 資料、不刪除、也不回傳試算表內容。
+ * 之後更新程式：整份貼上 →「管理部署作業」→ 鉛筆 → 版本選「新版本」→ 部署。
+ * 不要用「新增部署作業」：那會產生新網址，網頁裡加密的網址就失效了。
+ *
+ * 資安限制：「誰可以存取：任何人」是無認證端點，靠的是密碼。網頁裡的網址是用各組密碼
+ * 加密的，外人看不到；有密碼的人看得到網址，但密碼被刪掉後就寫不進來。
+ * 損害上限是「被灌入垃圾列」：腳本只寫 ISBN 與商品都空白的列，不覆蓋、不刪除、
+ * 也不回傳試算表內容。
  */
-
-// ⚠️ 只在 Apps Script 編輯器裡填，不要提交回 repo。
-var SPREADSHEET_ID = '在這裡填入結帳試算表的 ID';
-
-// ⚠️ 自己想一串長一點的隨機字串，並填進掃描器的設定頁。同樣不要提交回 repo。
-var SHARED_SECRET = '在這裡填入一組長隨機字串';
 
 var SHEET_GID = 679387958;
 
@@ -67,41 +60,69 @@ var MAX_QUANTITY = 99;
 //   2：加上訂單編號、購買日期、付款方式、備註、數量
 //   3：每一本書可以帶自己的備註（item.note），例如手動輸入的書要標「進貨無此書」
 //   4：不再產生、也不寫入訂單編號（A 欄改由試算表公式計算）
-var API_VERSION = 4;
+//   5：購買日期連時間一起寫（yyyy/MM/dd HH:mm）；共用密鑰改成多組密碼（指令碼屬性
+//      PASSWORDS），備註由這裡組：店員的備註 → 結帳：名字 → 購書金（creditNote）；
+//      不再支援 item.note
+var API_VERSION = 5;
 
 var TIMEZONE = 'Asia/Taipei';
+
+// 購買日期（B 欄）的寫法，也是那一格的顯示格式。
+// Utilities.formatDate 和 setNumberFormat 都看得懂這串（月份大寫 MM、分鐘小寫 mm）。
+var DATE_FORMAT = 'yyyy/MM/dd HH:mm';
 
 // 跟試算表 M 欄現有的寫法一字不差（「台灣 Pay」中間有空格），否則對不上下拉選單。
 var PAYMENT_OPTIONS = ['現金', '轉帳', '刷卡', '台灣 Pay', '文化幣'];
 
 
-/** 沒設定好就直接拒絕，而不是帶著預設值跑出一個沒有保護的端點。 */
-function assertConfigured_() {
-  if (!SPREADSHEET_ID || SPREADSHEET_ID.indexOf('在這裡填入') === 0) {
-    throw new Error('尚未設定 SPREADSHEET_ID');
-  }
-  if (!SHARED_SECRET || SHARED_SECRET.indexOf('在這裡填入') === 0) {
-    throw new Error('尚未設定 SHARED_SECRET');
-  }
+function props_() {
+  return PropertiesService.getScriptProperties();
+}
+
+function spreadsheetId_() {
+  var id = String(props_().getProperty('SPREADSHEET_ID') || '').trim();
+  if (!id) throw new Error('尚未設定指令碼屬性 SPREADSHEET_ID');
+  return id;
 }
 
 /**
- * 兩邊都去掉空白、換行與看不見的字元（零寬空白、BOM）再比。貼上時常常夾帶這些，
- * 肉眼看不出來，卻會讓每一單都「密鑰不符」。掃描器端（src/sheet.ts 的 cleanSecret）
- * 用同一個規則，兩邊要一起改。
+ * 密碼比對前的整理：全形半形統一、轉小寫、去掉空白、連字號與看不見的字元。
+ * 所以大小寫、空白、連字號、貼上時夾帶的零寬字元都不影響，中文密碼也能用。
+ * 網頁（src/vault.ts 的 normalizePassword）與 tools/make-access.mjs 用同一個規則，三邊要一起改。
  */
-function cleanSecret_(raw) {
-  return String(raw || '').replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '');
+function normalizePassword_(raw) {
+  return String(raw || '').normalize('NFKC').toLowerCase().replace(/[\s\u200B-\u200D\u2060\uFEFF-]/g, '');
 }
 
-function checkSecret_(provided) {
-  if (cleanSecret_(provided) !== cleanSecret_(SHARED_SECRET)) {
-    throw new Error('密鑰不符');
+/** 指令碼屬性 PASSWORDS，整理成 { 整理過的密碼: 名字 }。 */
+function passwords_() {
+  var raw = props_().getProperty('PASSWORDS');
+  if (!raw) throw new Error('尚未設定指令碼屬性 PASSWORDS');
+  var parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error('指令碼屬性 PASSWORDS 不是正確的 JSON');
   }
+  var out = {};
+  Object.keys(parsed).forEach(function (pw) {
+    var key = normalizePassword_(pw);
+    if (key) out[key] = String(parsed[pw] || '').trim() || '（沒有名字）';
+  });
+  if (!Object.keys(out).length) throw new Error('指令碼屬性 PASSWORDS 是空的');
+  return out;
+}
+
+/** 密碼對的話回傳對應的名字，不對就丟「密碼不符」。 */
+function checkPassword_(provided) {
+  var key = normalizePassword_(provided);
+  var list = passwords_();
+  if (!key || !Object.prototype.hasOwnProperty.call(list, key)) throw new Error('密碼不符');
+  return list[key];
 }
 
 function getSheet_() {
-  var sheets = SpreadsheetApp.openById(SPREADSHEET_ID).getSheets();
+  var sheets = SpreadsheetApp.openById(spreadsheetId_()).getSheets();
   for (var i = 0; i < sheets.length; i++) {
     if (sheets[i].getSheetId() === SHEET_GID) return sheets[i];
   }
@@ -167,6 +188,18 @@ function columnLetter_(col) {
   return String.fromCharCode(64 + col);
 }
 
+/**
+ * 寫入一段純文字。用 RichTextValue 寫，Google 一定把它當成文字，不會當成公式：
+ * 姓名或商品名稱打成「=IMPORTXML(…)」也只會原樣顯示（公式注入）。setValue 遇到 = 開頭的
+ * 字串會變成公式，光設 '@' 格式不保證擋得住。格式也設成純文字，之後手動改那一格也一樣。
+ */
+function writeText_(range, text) {
+  text = String(text || '');
+  range.setNumberFormat('@');
+  if (!text) return;
+  range.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(text).build());
+}
+
 function appendOrder_(order) {
   var items = order.items;
   if (!items || !items.length) throw new Error('沒有要寫入的書');
@@ -194,7 +227,8 @@ function appendOrder_(order) {
     var sheet = getSheet_();
     assertNoArrayFormula_(sheet, WRITTEN_FORMULA_COLS);
 
-    var date = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy/MM/dd');
+    // 連時間一起寫（店主 2026-12-15 要求），精確到分
+    var date = Utilities.formatDate(new Date(), TIMEZONE, DATE_FORMAT);
     var rows = findWritableRows_(sheet, items.length);
 
     for (var i = 0; i < items.length; i++) {
@@ -203,18 +237,17 @@ function appendOrder_(order) {
 
       // 日期、姓名、載具、付款方式、備註都屬於整單，每一列都填，
       // 店主看任何一列都知道這是哪一單。
-      // 用字串寫入，Google 會跟手打一樣把它認成日期
-      sheet.getRange(row, COL_DATE).setValue(date);
-      sheet.getRange(row, COL_NAME).setValue(order.name);
-
-      // 設成純文字：載具以 / 開頭，Google 會把它當成公式而噴 #ERROR!
-      if (order.carrier) {
-        sheet.getRange(row, COL_CARRIER).setNumberFormat('@').setValue(order.carrier);
-      }
-
-      // ISBN 設成純文字，否則 Google 會把 13 位數字轉成 9.78986E+12
-      sheet.getRange(row, COL_ISBN).setNumberFormat('@').setValue(String(item.isbn || ''));
-      sheet.getRange(row, COL_ITEM).setValue(String(item.title || ''));
+      // 用字串寫入，Google 會跟手打一樣把它認成日期時間。格式也一起設：
+      // 那一欄原本若是「只顯示日期」的格式，時間會存進去卻看不到
+      sheet.getRange(row, COL_DATE).setNumberFormat(DATE_FORMAT).setValue(date);
+      // 文字欄位一律用 writeText_ 寫成純文字：
+      // - 姓名、商品名稱、備註：= 開頭不會被當成公式執行
+      // - 載具：以 / 開頭，不是純文字的話 Google 會噴 #ERROR!
+      // - ISBN／品號：不是純文字的話 13 位數字會變成 9.78986E+12
+      writeText_(sheet.getRange(row, COL_NAME), order.name);
+      if (order.carrier) writeText_(sheet.getRange(row, COL_CARRIER), order.carrier);
+      writeText_(sheet.getRange(row, COL_ISBN), item.isbn);
+      writeText_(sheet.getRange(row, COL_ITEM), item.title);
       sheet.getRange(row, COL_QTY).setValue(quantities[i]);
 
       var price = Number(item.price);
@@ -224,16 +257,12 @@ function appendOrder_(order) {
 
       sheet.getRange(row, COL_PAYMENT).setValue(order.payment);
 
-      // 備註通常整單相同；某本書帶了自己的備註（例如「進貨無此書」）就用它的，
-      // 前端已經把整單的部分組進去了。設成純文字，= 開頭也不會被當成公式執行。
-      var note = item.note === undefined ? order.note : String(item.note).trim().slice(0, 500);
-      if (note) {
-        sheet.getRange(row, COL_NOTE).setNumberFormat('@').setValue(note);
-      }
+      // 整單同一個備註
+      if (order.note) writeText_(sheet.getRange(row, COL_NOTE), order.note);
     }
 
     SpreadsheetApp.flush();
-    return { rows: rows, date: date };
+    return { rows: rows, date: date, note: order.note };
   } finally {
     lock.releaseLock();
   }
@@ -247,19 +276,25 @@ function json_(obj) {
 
 function doPost(e) {
   try {
-    assertConfigured_();
-
     var data = JSON.parse(e.postData.contents);
-    checkSecret_(data.secret);
+    var cashier = checkPassword_(data.secret);
 
     var name = String(data.name || '').trim();
     if (!name) throw new Error('缺少購買人姓名');
+
+    // 結帳人由這裡依密碼寫，網頁沒辦法冒充別人。購書金永遠放最後，店長接著打編號。
+    // 店員的備註先截短，確保購書金那段一定寫得進去。
+    var note = [
+      String(data.note || '').trim().slice(0, 400),
+      '結帳：' + cashier,
+      String(data.creditNote || '').trim().slice(0, 50)
+    ].filter(function (x) { return x; }).join('；');
 
     var result = appendOrder_({
       name: name,
       carrier: String(data.carrier || '').trim(),
       payment: String(data.payment || '').trim(),
-      note: String(data.note || '').trim().slice(0, 500),
+      note: note,
       items: data.items
     });
     return json_({
@@ -267,6 +302,8 @@ function doPost(e) {
       rows: result.rows,
       count: result.rows.length,
       date: result.date,
+      note: result.note,
+      cashier: cashier,
       apiVersion: API_VERSION
     });
   } catch (err) {
@@ -275,25 +312,23 @@ function doPost(e) {
 }
 
 /**
- * 掃描器設定頁的「測試連線」用這個確認網址、密鑰與權限都正常。
+ * 結帳器的「測試連線」用這個確認網址、密碼與權限都正常。
  * 純讀取，不寫入任何東西，也不回傳試算表的內容。
  *
- * 直接用瀏覽器打開 …/exec 網址時沒有帶密鑰，一定會看到「密鑰不符」——那是正常的，
- * 不代表掃描器設定錯。訊息裡講清楚，免得被當成故障。
+ * 結帳器登入時也用這個確認密碼，並拿回對應的名字顯示在畫面上。
  */
 function doGet(e) {
   var provided = e && e.parameter && e.parameter.secret;
   try {
-    assertConfigured_();
     if (!provided) {
       return json_({ status: 'error', apiVersion: API_VERSION,
-        message: '網址是通的（腳本版本 ' + API_VERSION + '）。用瀏覽器直接開沒有帶密鑰，所以不能寫入；請改用掃描器設定頁的「測試連線」。' });
+        message: '網址是通的（腳本版本 ' + API_VERSION + '）。用瀏覽器直接開沒有帶密碼，所以不能寫入；請改用結帳器的登入畫面。' });
     }
-    checkSecret_(provided);
+    var cashier = checkPassword_(provided);
 
     var sheet = getSheet_();
     var rows = findWritableRows_(sheet, 1);
-    return json_({ status: 'ok', sheet: sheet.getName(), nextRow: rows[0], apiVersion: API_VERSION });
+    return json_({ status: 'ok', sheet: sheet.getName(), nextRow: rows[0], cashier: cashier, apiVersion: API_VERSION });
   } catch (err) {
     return json_({ status: 'error', message: String(err && err.message || err), apiVersion: API_VERSION });
   }
@@ -305,18 +340,18 @@ function doGet(e) {
  * 這是唯讀的：只回報找不找得到分頁、下一單會寫在第幾列。
  * 以前這裡是 testAppend()，會真的寫一列測試資料進正式表再要人自己刪掉——
  * 拿正式的銷售紀錄當測試場地不是好主意，已經移除。
- * 真的要驗寫入的話，複製一份試算表、把 SPREADSHEET_ID 暫時指過去測。
+ * 真的要驗寫入的話，複製一份試算表、把指令碼屬性 SPREADSHEET_ID 暫時指過去測。
  */
 function testConnection() {
-  assertConfigured_();
   var sheet = getSheet_();
   var rows = findWritableRows_(sheet, 3);
   Logger.log('腳本版本：' + API_VERSION);
   Logger.log('分頁：' + sheet.getName());
   Logger.log('接下來三本會寫在第 ' + rows.join('、') + ' 列');
-  // 跟掃描器設定頁顯示的對照。只印長度和最後四個字，不印整串。
-  var secret = cleanSecret_(SHARED_SECRET);
-  Logger.log('密鑰：' + secret.length + ' 個字，最後四個字是「' + secret.slice(-4) + '」');
+  // 只印名字，不印密碼
+  var list = passwords_();
+  var names = Object.keys(list).map(function (k) { return list[k]; });
+  Logger.log('密碼 ' + names.length + ' 組：' + names.join('、'));
 
   // 會被覆寫的欄位現在是不是公式，寫之前先讓店主知道
   var cols = WRITTEN_FORMULA_COLS;

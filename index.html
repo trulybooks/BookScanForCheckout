@@ -24,7 +24,7 @@
 			<a class="brand" href="https://trulybookstore.in-common.tw/" target="_blank" rel="noopener">
 				<img src="img/logo.png" alt="真的書店 Truly Bookstore">
 			</a>
-			<button id="btn-settings" class="icon-btn" aria-label="設定">⚙️</button>
+			<button id="btn-settings" class="icon-btn login-chip" aria-label="登入"><span id="cashier-name"></span>⚙️</button>
 		</header>
 
 		<main>
@@ -33,6 +33,11 @@
 				<div class="view-head">
 					<span class="eyebrow">Checkout</span>
 					<h1>結帳</h1>
+					<ol class="steps"><li class="steps-on">1　書</li><li class="">2　其他商品</li><li class="">3　確認</li></ol>
+				</div>
+
+				<div class="action-row action-row--single">
+					<button class="btn btn-primary btn-large" data-nav="to-goods">下一步：其他商品 →</button>
 				</div>
 
 				<div class="books-head">
@@ -45,9 +50,48 @@
 
 				<button id="btn-add-book" class="btn btn-secondary btn-large">＋ 加一本書</button>
 
+				<p class="field-hint">這一單沒有書的話，直接按下一步。</p>
+
 				<div id="form-error" class="form-error hidden"></div>
 
-				<button id="btn-lookup" class="btn btn-primary btn-large">查詢定價</button>
+				<div class="action-row action-row--single">
+					<button class="btn btn-primary btn-large" data-nav="to-goods">下一步：其他商品 →</button>
+				</div>
+			</section>
+
+			<!-- ============ 畫面 2：書以外的商品 ============ -->
+			<section id="view-goods" class="view">
+				<div class="view-head">
+					<span class="eyebrow">Goods</span>
+					<h1>其他商品</h1>
+					<ol class="steps"><li class="steps-done">1　書</li><li class="steps-on">2　其他商品</li><li class="">3　確認</li></ol>
+				</div>
+
+				<div class="action-row">
+					<button class="btn btn-secondary btn-large" data-nav="to-form">← 上一步：書</button>
+					<button class="btn btn-primary btn-large" data-nav="to-review">下一步：確認 →</button>
+				</div>
+
+				<input type="search" id="goods-search" class="input-text" autocomplete="off"
+					placeholder="搜尋品名或品號">
+
+				<!-- 商品表的品項，依分類分組，由 JS 產生 -->
+				<div id="goods-list" class="goods-list"></div>
+
+				<div class="books-head">
+					<span class="eyebrow">Not listed</span>
+					<span class="book-count">商品表上沒有的</span>
+				</div>
+				<div id="custom-goods" class="book-rows"></div>
+				<button id="btn-add-custom" class="btn btn-secondary btn-large">＋ 加一項表上沒有的商品</button>
+
+				<div id="goods-summary" class="goods-summary"></div>
+				<div id="goods-error" class="form-error hidden"></div>
+
+				<div class="action-row">
+					<button class="btn btn-secondary btn-large" data-nav="to-form">← 上一步：書</button>
+					<button class="btn btn-primary btn-large" data-nav="to-review">下一步：確認 →</button>
+				</div>
 			</section>
 
 			<!-- ============ 畫面 2：確認 ============ -->
@@ -55,6 +99,12 @@
 				<div class="view-head">
 					<span class="eyebrow">Confirm</span>
 					<h1>確認明細</h1>
+					<ol class="steps"><li class="steps-done">1　書</li><li class="steps-done">2　其他商品</li><li class="steps-on">3　確認</li></ol>
+				</div>
+
+				<div class="action-row">
+					<button class="btn btn-secondary btn-large" data-nav="back-goods">← 上一步：商品</button>
+					<button class="btn btn-primary btn-large" data-nav="submit">確認送出</button>
 				</div>
 
 				<div id="review-list" class="review-list"></div>
@@ -69,6 +119,7 @@
 						<span class="field-label">購買人姓名 ＊</span>
 						<input type="text" id="input-name" class="input-text" autocomplete="off"
 							placeholder="結帳者姓名">
+						<span class="field-hint">預設：有發票載具就用載具號碼，沒有就是「顧客＋隨機數字」，可以直接改</span>
 					</label>
 
 					<div class="field">
@@ -99,9 +150,9 @@
 
 				<div id="review-error" class="form-error hidden"></div>
 
-				<div class="action-row">
-					<button id="btn-back-form" class="btn btn-secondary btn-large">← 回去修改</button>
-					<button id="btn-submit" class="btn btn-primary btn-large">確認送出</button>
+<div class="action-row">
+					<button class="btn btn-secondary btn-large" data-nav="back-goods">← 上一步：商品</button>
+					<button class="btn btn-primary btn-large" data-nav="submit">確認送出</button>
 				</div>
 			</section>
 
@@ -112,9 +163,15 @@
 					<h1 id="result-title">結帳完成</h1>
 				</div>
 
+				<div class="action-row action-row--single">
+					<button class="btn btn-primary btn-large" data-nav="new-order">開始下一單</button>
+				</div>
+
 				<div id="result-body" class="result-body"></div>
 
-				<button id="btn-new-order" class="btn btn-primary btn-large">開始下一單</button>
+<div class="action-row action-row--single">
+					<button class="btn btn-primary btn-large" data-nav="new-order">開始下一單</button>
+				</div>
 			</section>
 		</main>
 
@@ -138,26 +195,20 @@
 		<!-- ============ 設定 ============ -->
 		<div id="modal-settings" class="modal">
 			<div class="modal-content">
-				<span class="eyebrow">Settings</span>
-				<h3>設定</h3>
-				<h4>寫入 Google Sheet</h4>
-				<input type="text" id="input-webapp-url" class="input-text"
-					placeholder="Apps Script Web App 網址（…/exec）">
+				<span class="eyebrow">Login</span>
+				<h3>登入</h3>
+				<p id="login-status" class="login-status"></p>
 				<!-- autocomplete=off 等：別讓手機的密碼管理把別的密碼自動填進來，也別自動改大寫 -->
-				<input type="password" id="input-secret" class="input-text"
+				<input type="text" id="input-password" class="input-text"
 					autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-					data-1p-ignore data-lpignore="true"
-					placeholder="共用密鑰（與 .gs 裡的 SHARED_SECRET 相同）">
-				<p id="secret-hint" class="secret-hint"></p>
-				<button id="btn-test-connection" class="btn btn-secondary">測試連線（不會寫入）</button>
+					data-1p-ignore data-lpignore="true" placeholder="輸入密碼">
+				<button id="btn-login" class="btn btn-primary">登入</button>
 				<p id="connection-result" class="connection-result hidden" role="status"></p>
-				<p>部署方式見 <code>apps_script/checkout_append.gs</code> 開頭的說明。沒填網址時仍可算帳，
-					但不會寫進試算表。</p>
-				<p class="warn">⚠️ 網址與密鑰合起來等同這張試算表的寫入密碼，只存在這台裝置。
-					不要貼進程式碼、截圖或訊息裡。</p>
+				<p>大小寫、連字號打不打都可以。每台手機登入一次就會記住。</p>
 				<div class="modal-actions">
-					<button id="btn-cancel-settings" class="btn btn-secondary">取消</button>
-					<button id="btn-save-settings" class="btn btn-primary">儲存</button>
+					<button id="btn-logout" class="btn btn-secondary">登出</button>
+					<button id="btn-test-connection" class="btn btn-secondary">測試連線</button>
+					<button id="btn-cancel-settings" class="btn btn-secondary">關閉</button>
 				</div>
 			</div>
 		</div>

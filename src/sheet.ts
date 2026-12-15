@@ -6,7 +6,10 @@
  */
 
 const URL_KEY = 'bookScanCheckout_webAppUrl';
+/** 登入密碼。沿用舊的鍵名，送單時一樣放在 payload 的 secret 欄位。 */
 const SECRET_KEY = 'bookScanCheckout_secret';
+/** 這組密碼在 Apps Script 裡對應的名字，只用來顯示；寫進備註的是 Apps Script 自己查的 */
+const CASHIER_KEY = 'bookScanCheckout_cashier';
 
 export interface OrderItem {
 	isbn: string;
@@ -14,23 +17,14 @@ export interface OrderItem {
 	/** 單價（一本的定價）。金額由試算表的公式 數量 × 單價 自己算。 */
 	price: number;
 	quantity: number;
-	/**
-	 * 這一本自己的備註，取代整單的備註寫在它那一列。只有跟整單不同時才帶，
-	 * 目前前端沒有用到，保留給之後需要逐本標記時用。
-	 */
-	note?: string;
 }
 
 /**
- * 這個前端需要的 Apps Script 版本。.gs 每次改 payload 就把它的 API_VERSION 加一，
- * 這裡跟著改。部署的還是舊版時，新欄位會被默默忽略（例如數量都記成 1 本），
- * 所以版本不夠就當成錯誤回報，不假裝成功。
+ * 這個前端需要的 Apps Script 版本。.gs 改了 payload 就把它的 API_VERSION 加一，這裡跟著改。
+ * 版本 5 起用多組密碼登入、備註由 Apps Script 組（加上結帳人）。更舊的版本根本不認得
+ * 這些密碼，會回「密鑰不符」，走不到版本檢查；這裡的檢查是最後一道保險。
  */
-const BASE_API_VERSION = 2;
-/** item.note 是版本 3 才有的。只有用到時才要求版本 3，其他訂單在版本 2 照樣能送。 */
-const ITEM_NOTE_API_VERSION = 3;
-/** 版本 4 起不寫 A 欄（訂單編號由試算表公式算）。更舊的版本會寫值，蓋掉那一列的公式。 */
-const NO_ORDER_ID_API_VERSION = 4;
+const REQUIRED_API_VERSION = 5;
 
 /** 付款方式。字串要跟試算表 M 欄的下拉選項一字不差（「台灣 Pay」有空格）。 */
 export const PAYMENT_OPTIONS = ['現金', '轉帳', '刷卡', '台灣 Pay', '文化幣'] as const;
@@ -41,11 +35,15 @@ export interface OrderInfo {
 	name: string;
 	carrier: string;
 	payment: PaymentMethod;
+	/** 店員自己打的備註，不含結帳人與購書金 */
 	note: string;
+	/** 「贈 300 元購書金編號」，沒有就空字串。Apps Script 把它放在備註最後面 */
+	creditNote: string;
 }
 
 export type SubmitOutcome =
-	| { status: 'ok'; rows: number[]; date: string; warnings: string[] }
+	/** note：實際寫進試算表的整段備註（Apps Script 組好的） */
+	| { status: 'ok'; rows: number[]; date: string; note: string; warnings: string[] }
 	| { status: 'unconfirmed' }
 	| { status: 'error'; message: string };
 
@@ -67,73 +65,64 @@ function write(key: string, value: string): void {
 
 export const getWebAppUrl = () => read(URL_KEY);
 export const getSecret = () => read(SECRET_KEY);
+export const getCashier = () => read(CASHIER_KEY);
+export const isLoggedIn = () => getWebAppUrl() !== '' && getSecret() !== '';
 
-/**
- * 去掉貼上時夾帶的空白、換行與看不見的字元（零寬空白、BOM）。這些字元肉眼看不到，
- * 但會讓密鑰跟 Apps Script 裡的不一樣，每一單都「密鑰不符」。
- */
-export function cleanSecret(raw: string): string {
-	return raw.replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '');
+/** 解鎖成功、Apps Script 也認得這組密碼之後才存。只存在這台裝置。 */
+export function saveLogin(url: string, password: string, cashier: string): void {
+	write(URL_KEY, url);
+	write(SECRET_KEY, password);
+	write(CASHIER_KEY, cashier);
 }
 
-/** 給人對照用：「24 個字，最後四個字是 ab12」。跟 testConnection() 的紀錄印法相同。 */
-export function describeSecret(secret: string): string {
-	return secret ? `${secret.length} 個字，最後四個字是「${secret.slice(-4)}」` : '（沒有填）';
+export function clearLogin(): void {
+	try {
+		[URL_KEY, SECRET_KEY, CASHIER_KEY].forEach(k => localStorage.removeItem(k));
+	} catch {
+		/* 清不掉也沒關係 */
+	}
 }
 
-const SECRET_MISMATCH_HELP =
-	'密鑰不符：這台裝置設定的密鑰，跟 Apps Script 裡的 SHARED_SECRET 不一樣。' +
-	'最常見是有人重新貼過 Apps Script、重填了不同的密鑰。請按右上角 ⚙️ 對照「密鑰長度與最後四個字」，' +
-	'改成一致後按「測試連線」。';
+const PASSWORD_REJECTED_HELP =
+	'Apps Script 不接受這組密碼：可能已經被停用，或 Apps Script 還沒更新到用密碼登入的版本。' +
+	'請找管理者確認，或按右上角 ⚙️ 重新登入。';
 
 function explain(message: string): string {
-	return message === '密鑰不符' ? SECRET_MISMATCH_HELP : message;
+	return message === '密碼不符' || message === '密鑰不符' ? PASSWORD_REJECTED_HELP : message;
 }
 
-/**
- * 網址與密鑰都只存在這台裝置的 localStorage，不進 repo、不進 bundle。
- *
- * ⚠️ 這兩個值合起來就是寫入這張試算表的全部憑證。端點部署成「任何人可存取」，
- * 所以它們等同密碼——不要貼進 repo、截圖或訊息裡。
- */
-export function saveSettings(url: string, secret: string): void {
-	write(URL_KEY, url);
-	write(SECRET_KEY, cleanSecret(secret));
-}
-
-export type ConnectionResult = { ok: boolean; message: string };
+export type ConnectionResult = { ok: boolean; message: string; cashier?: string };
 
 /**
- * 設定頁的「測試連線」：呼叫 doGet（唯讀，不寫任何東西）。
+ * 登入與「測試連線」：呼叫 doGet（唯讀，不寫任何東西），確認密碼還有效，並拿回對應的名字。
  *
- * 不要叫店員直接用瀏覽器打開 …/exec 測：那樣沒帶密鑰，一定顯示「密鑰不符」；
- * 手機瀏覽器同時登入多個 Google 帳號時還會一直重新導向。fetch 跨網域預設不帶
- * Google 的登入 cookie，所以不會有這個問題。
+ * fetch 跨網域預設不帶 Google 的登入 cookie，所以不會遇到瀏覽器直接開 …/exec 時
+ * 「多個 Google 帳號一直重新導向」的問題。
  */
-export async function testConnection(webAppUrl: string, secret: string): Promise<ConnectionResult> {
+export async function testConnection(webAppUrl: string, password: string): Promise<ConnectionResult> {
 	if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(webAppUrl)) {
-		return { ok: false, message: '網址格式不對，應該是 https://script.google.com/…/exec（結尾是 /exec，不是 /dev 或 /edit）。' };
+		return { ok: false, message: '解出來的網址格式不對，請管理者重新產生密碼。' };
 	}
-	if (!secret) return { ok: false, message: '還沒有填密鑰。' };
 
-	let parsed: { status?: string; message?: string; apiVersion?: number; nextRow?: number };
+	let parsed: { status?: string; message?: string; apiVersion?: number; nextRow?: number; cashier?: string };
 	try {
-		const res = await fetch(`${webAppUrl}?secret=${encodeURIComponent(secret)}`, { redirect: 'follow' });
-		if (!res.ok) return { ok: false, message: `伺服器回應 HTTP ${res.status}，網址可能是舊的部署或打錯了。` };
+		const res = await fetch(`${webAppUrl}?secret=${encodeURIComponent(password)}`, { redirect: 'follow' });
+		if (!res.ok) return { ok: false, message: `伺服器回應 HTTP ${res.status}，Apps Script 的部署可能被換掉了，請找管理者。` };
 		parsed = JSON.parse(await res.text());
 	} catch {
-		return {
-			ok: false,
-			message: '連不上 Apps Script，或回來的不是預期內容。請確認網址是最新的部署作業，而且「誰可以存取」設為「任何人」（不是「任何擁有 Google 帳戶的使用者」）。'
-		};
+		return { ok: false, message: '連不上 Apps Script。請確認網路，或請管理者確認部署的「誰可以存取」是「任何人」。' };
 	}
 
 	if (parsed.status !== 'ok') return { ok: false, message: explain(parsed.message || '原因不明') };
 	const version = parsed.apiVersion ?? 1;
-	if (version < NO_ORDER_ID_API_VERSION) {
-		return { ok: false, message: `網址和密鑰都對，但 Apps Script 是版本 ${version}，還會寫 A 欄訂單編號、蓋掉你的公式。請貼上最新的 checkout_append.gs 並部署「新版本」。` };
+	if (version < REQUIRED_API_VERSION) {
+		return { ok: false, message: `Apps Script 是舊版（版本 ${version}），請管理者貼上最新的 checkout_append.gs 並部署「新版本」。` };
 	}
-	return { ok: true, message: `連線正常：網址和密鑰都對，Apps Script 版本 ${version}，下一單會寫在第 ${parsed.nextRow} 列。` };
+	return {
+		ok: true,
+		cashier: parsed.cashier ?? '',
+		message: `連線正常：${parsed.cashier ?? ''}，Apps Script 版本 ${version}，下一單會寫在第 ${parsed.nextRow} 列。`
+	};
 }
 
 /**
@@ -156,7 +145,6 @@ export async function submitOrder(
 	items: OrderItem[]
 ): Promise<SubmitOutcome> {
 	const body = JSON.stringify({ secret, ...order, items });
-	const usesItemNote = items.some(i => i.note !== undefined);
 
 	try {
 		const res = await fetch(webAppUrl, {
@@ -171,7 +159,7 @@ export async function submitOrder(
 		}
 
 		const text = await res.text();
-		let parsed: { status?: string; rows?: number[]; date?: string; apiVersion?: number; message?: string };
+		let parsed: { status?: string; rows?: number[]; date?: string; note?: string; apiVersion?: number; message?: string };
 		try {
 			parsed = JSON.parse(text);
 		} catch {
@@ -181,24 +169,11 @@ export async function submitOrder(
 
 		if (parsed.status === 'ok' && Array.isArray(parsed.rows)) {
 			const version = parsed.apiVersion ?? 1;
-			const rowList = parsed.rows.join('、');
-			if (version < BASE_API_VERSION) {
-				return {
-					status: 'error',
-					message: `書已寫入第 ${rowList} 列，但 Apps Script 不是最新版，日期、付款方式、備註或數量可能沒有寫對。請到試算表手動補上，並重新部署 checkout_append.gs。不要再送一次，會重複記帳。`
-				};
-			}
-			// 版本 2、3 寫的書、數量、價錢、付款都是對的，只是少了某些東西或多寫了 A 欄。
-			// 單已經寫入，當成功（報錯只會讓人以為沒存、再送一次），另外提醒要補的地方。
-			const warnings: string[] = [];
-			if (usesItemNote && version < ITEM_NOTE_API_VERSION) {
-				warnings.push(`Apps Script 還是舊版，個別書籍的備註沒有寫入，請到試算表第 ${rowList} 列的備註手動補上。`);
-			}
-			if (version < NO_ORDER_ID_API_VERSION) {
-				warnings.push(`Apps Script 還是舊版，在第 ${rowList} 列的 A 欄寫了訂單編號，如果那裡原本有公式已經被蓋掉，請補回去。`);
-			}
-			if (warnings.length) warnings.push('請貼上最新的 checkout_append.gs 並部署「新版本」。這一單已經寫入，不要再送一次。');
-			return { status: 'ok', rows: parsed.rows, date: parsed.date ?? '', warnings };
+			// 寫進去了就當成功（報錯只會讓人以為沒存、再送一次），舊版另外提醒
+			const warnings = version < REQUIRED_API_VERSION
+				? [`Apps Script 是舊版（版本 ${version}），第 ${parsed.rows.join('、')} 列的備註可能少了結帳人。請管理者更新。這一單已經寫入，不要再送一次。`]
+				: [];
+			return { status: 'ok', rows: parsed.rows, date: parsed.date ?? '', note: parsed.note ?? '', warnings };
 		}
 
 		return { status: 'error', message: explain(parsed.message || '寫入失敗（原因不明）') };
