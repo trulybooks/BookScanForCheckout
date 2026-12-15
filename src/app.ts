@@ -68,18 +68,15 @@ type ScanInto = { kind: 'carrier' } | { kind: 'isbn'; rowId: number };
 const money = (n: number) => `NT$ ${n.toLocaleString('en-US')}`;
 
 /**
- * 有送購物金時，自動寫進備註的那一段，例如「贈300元購書金編號」。
+ * 有送購物金時，自動寫進備註的那一段，例如「贈 300 元購書金編號」。
  * 購書金的編號由店長之後在試算表裡接在「編號」後面補上，所以這段一定放在備註的
  * **最後面**——店員自己寫的備註在前、用「；」隔開，店長點進格子直接在結尾打編號就好。
  */
-const creditNote = (credit: number) => (credit > 0 ? `贈${credit}元購書金編號` : '');
+const creditNote = (credit: number) => (credit > 0 ? `贈 ${credit} 元購書金編號` : '');
 
-/** 手動輸入（書目裡查不到）的書，在它那一列的備註標記，方便之後補入庫。 */
-const NOT_IN_STOCK_NOTE = '進貨無此書';
-
-/** 一列的備註：店員寫的 →（這本書自己的標記）→ 購書金。購書金永遠最後，店長接著補編號。 */
-const composeNote = (credit: number, typed: string, rowMark = '') =>
-	[typed.trim(), rowMark, creditNote(credit)].filter(Boolean).join('；');
+/** 備註：店員寫的 → 購書金。購書金永遠最後，店長接著補編號。 */
+const composeNote = (credit: number, typed: string) =>
+	[typed.trim(), creditNote(credit)].filter(Boolean).join('；');
 
 class CheckoutApp {
 	private scanner = new ScannerService();
@@ -447,7 +444,6 @@ class CheckoutApp {
 		const hint = document.getElementById('note-auto');
 		if (hint) {
 			const parts: string[] = [];
-			if (this.rows.some(r => r.manual)) parts.push(`手動輸入的書，那一列備註會加上「${NOT_IN_STOCK_NOTE}」`);
 			if (t.credit > 0) parts.push(`備註最後會加上「${creditNote(t.credit)}」，編號請店長在試算表補上`);
 			hint.textContent = parts.length ? `送出時自動處理：${parts.join('；')}` : '';
 			hint.classList.toggle('hidden', parts.length === 0);
@@ -524,13 +520,12 @@ class CheckoutApp {
 
 		const totals = calculateTotals(lines);
 		const credit = totals.credit;
-		const items: OrderItem[] = lines.map(({ book, quantity, manual }) => ({
+		// 手動輸入的書跟其他書一樣沿用整單的備註，不另外標記（店主 2026-12-15 要求拿掉「進貨無此書」）
+		const items: OrderItem[] = lines.map(({ book, quantity }) => ({
 			isbn: book.isbn,
 			title: book.title,
 			price: book.price,
-			quantity,
-			// 手動輸入的書，它那一列的備註多標「進貨無此書」；其他書沿用整單的備註
-			...(manual ? { note: composeNote(credit, this.pendingTypedNote, NOT_IN_STOCK_NOTE) } : {})
+			quantity
 		}));
 
 		const submit = document.getElementById('btn-submit') as HTMLButtonElement | null;

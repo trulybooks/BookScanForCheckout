@@ -110,15 +110,14 @@ payload means changing both.
   reports the next rows, the secret's length and last four characters, and whether the target
   cells hold formulas.
 - 備註 is written as plain text, so a note beginning with `=` is never evaluated.
-- **Store credit goes into 備註 automatically**, as `贈300元購書金編號` — the manager types the
+- **Store credit goes into 備註 automatically**, as `贈 300 元購書金編號` (spaces around the amount, owner 2026-12-15) — the manager types the
   voucher number after 編號 in the sheet later. It is composed in the browser (`composeNote`)
   and always placed **last**, after the operator's own note and a `；`, so the number can be
   typed straight at the end of the cell. The note field is capped at 400 characters so the
   `.gs`'s 500-character cut can never chop the credit text off.
-- **A manually entered book's row also gets `進貨無此書`** so the shop can find what still needs
-  adding to the catalogue. That mark must not land on the catalogue books in the same order,
-  so it goes in `item.note` (API v3), which replaces the order note on that row only:
-  operator's note → 進貨無此書 → credit text, credit still last.
+- **Manually entered books get no extra mark** — they carry the same order note as every other
+  row. They used to get `進貨無此書` via `item.note` (API v3); the owner asked to drop it on
+  2026-12-15. The `.gs` still supports `item.note`, the frontend just never sends it.
 
 - **The carrier is written as text.** It starts with `/`, which Google otherwise takes for the
   start of a formula and renders as `#ERROR!`.
@@ -134,7 +133,7 @@ payload means changing both.
   quantity 1, say — and the till would show success. Bump both whenever the payload changes.
   Below version 2 is an error that says the books *were* written and must not be resubmitted.
   Versions 2–3 wrote everything that matters, so the order shows as done with yellow warnings:
-  v2 misses 進貨無此書 on manual rows, and anything below v4 overwrote column A's formula.
+  v2 ignores per-item notes (unused now), and anything below v4 overwrote column A's formula.
 - ISBN is written with a text number format. Without it Google turns a 13-digit ISBN into
   `9.78986E+12`.
 

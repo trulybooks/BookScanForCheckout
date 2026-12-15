@@ -16,7 +16,7 @@ export interface OrderItem {
 	quantity: number;
 	/**
 	 * 這一本自己的備註，取代整單的備註寫在它那一列。只有跟整單不同時才帶，
-	 * 例如手動輸入的書要多標「進貨無此書」——標在整單會把查得到的書也標上。
+	 * 目前前端沒有用到，保留給之後需要逐本標記時用。
 	 */
 	note?: string;
 }
@@ -192,7 +192,7 @@ export async function submitOrder(
 			// 單已經寫入，當成功（報錯只會讓人以為沒存、再送一次），另外提醒要補的地方。
 			const warnings: string[] = [];
 			if (usesItemNote && version < ITEM_NOTE_API_VERSION) {
-				warnings.push(`Apps Script 還是舊版，手動輸入的書那一列沒有標上「進貨無此書」，請到試算表第 ${rowList} 列的備註手動補上。`);
+				warnings.push(`Apps Script 還是舊版，個別書籍的備註沒有寫入，請到試算表第 ${rowList} 列的備註手動補上。`);
 			}
 			if (version < NO_ORDER_ID_API_VERSION) {
 				warnings.push(`Apps Script 還是舊版，在第 ${rowList} 列的 A 欄寫了訂單編號，如果那裡原本有公式已經被蓋掉，請補回去。`);
