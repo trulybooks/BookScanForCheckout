@@ -16,6 +16,8 @@ import type { OrderInfo } from './sheet.js';
 const WIDTH = 1080;
 const PAD = 64;
 const FONT = '"PingFang TC", "Noto Sans TC", "Heiti TC", "Microsoft JhengHei", sans-serif';
+/** 載具用：等寬、0 有斜線，跟 O 分得出來。中文字落回 FONT */
+const MONO = `Menlo, "SF Mono", ui-monospace, ${FONT}`;
 
 // 跟網站同一組顏色（styles.css 開頭的變數），不另外發明
 const BG = '#F9F7F2';
@@ -35,6 +37,8 @@ interface Line {
 	/** 這一行之前多空的距離 */
 	gap?: number;
 	rule?: boolean;
+	/** 等寬字型（載具號碼，0 和 O 要分得出來） */
+	mono?: boolean;
 }
 
 /** 中文沒有空白可以斷，一個字一個字量，超過寬度就換行。 */
@@ -72,7 +76,7 @@ export function receiptLines({ order, lines, totals, reason, at = new Date() }: 
 		{ text: reason, size: 28, color: ALERT, gap: 16 },
 		{ text: '', size: 0, rule: true, gap: 24 },
 		{ text: `購買人：${order.name}`, size: 32, gap: 24 },
-		...(order.carrier ? [{ text: `發票載具：${order.carrier}`, size: 32 }] : []),
+		...(order.carrier ? [{ text: `發票載具：${order.carrier}`, size: 32, mono: true }] : []),
 		{ text: `付款方式：${order.payment}`, size: 32 },
 		...(order.note ? [{ text: `備註：${order.note}`, size: 32 }] : []),
 		{ text: '', size: 0, rule: true, gap: 24 }
@@ -108,7 +112,7 @@ export async function renderReceipt(input: ReceiptInput): Promise<File> {
 	const ctx = canvas.getContext('2d');
 	if (!ctx) throw new Error('這個瀏覽器不能畫圖');
 	const maxWidth = WIDTH - PAD * 2;
-	const setFont = (l: Line) => { ctx.font = `${l.bold ? '600 ' : ''}${l.size}px ${FONT}`; };
+	const setFont = (l: Line) => { ctx.font = `${l.bold ? '600 ' : ''}${l.size}px ${l.mono ? MONO : FONT}`; };
 
 	// 先量出總高度，才能決定 canvas 多高（改尺寸會清掉內容，所以分兩趟）
 	const laid: { line: Line; rows: string[] }[] = [];

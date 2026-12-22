@@ -13,7 +13,10 @@
 
 export interface CoverPhoto {
 	file: File;
-	/** 給縮圖用的 object URL，換掉或清空時要 revoke */
+	/**
+	 * 小縮圖（makeThumbnail）的 object URL，換掉或清空時要 revoke。
+	 * 縮圖做不出來時是空字串，畫面只顯示文字——不退回用原圖，那正是會讓分頁被砍的東西。
+	 */
 	url: string;
 	saved: boolean;
 }
@@ -59,4 +62,36 @@ export async function saveCoversToDevice(files: File[]): Promise<SaveOutcome> {
 		setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 	}
 	return 'downloaded';
+}
+
+/**
+ * 做一張小縮圖給畫面用。
+ *
+ * 不能直接拿原始照片當 <img>：iPhone 拍的是 1200 萬～4800 萬像素，縮在 56px 的框裡顯示，
+ * 瀏覽器還是要把整張解碼進記憶體（一張 50～200 MB），而且每次重畫明細都重來一次。
+ * 拍個幾本，iOS 就把 Safari 的分頁砍掉重新載入，整單資料跟著不見。
+ * 這裡只解碼一次原圖、畫成小圖就放掉；原始檔案照樣留著，存到相簿的是原圖。
+ */
+export async function makeThumbnail(file: Blob, maxSide = 240): Promise<Blob> {
+	const src = URL.createObjectURL(file);
+	const img = new Image();
+	const canvas = document.createElement('canvas');
+	try {
+		img.src = src;
+		await img.decode();
+		const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+		canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+		canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw new Error('canvas 無法使用');
+		ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+		const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+		if (!blob) throw new Error('縮圖產生失敗');
+		return blob;
+	} finally {
+		// 盡快放掉原圖的解碼結果與畫布，iOS 對單一分頁的記憶體很嚴格
+		img.src = '';
+		canvas.width = canvas.height = 0;
+		URL.revokeObjectURL(src);
+	}
 }

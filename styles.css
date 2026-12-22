@@ -454,6 +454,61 @@ main {
 
 .book-row-remove:hover, .book-row-remove:active { background: var(--bg-tint); color: var(--primary); }
 
+/* 購書金編號：大字，讓人照著抄到實體購書金上 */
+.voucher {
+	margin-top: 14px;
+	padding: 16px;
+	border: 2px solid var(--primary);
+	border-radius: 2px;
+	background: var(--bg-surface);
+	text-align: center;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.voucher-label { font-size: 0.85rem; color: var(--secondary); letter-spacing: 0.08em; }
+.voucher-number { font-size: 2.2rem; font-weight: 700; color: var(--primary); line-height: 1.2; word-break: break-all; }
+.voucher-missing { font-size: 0.95rem; color: var(--danger); }
+
+/* 提醒視窗：取代頁面裡的紅字警語 */
+.alert-message {
+	font-size: 0.95rem;
+	line-height: 1.7;
+	color: var(--primary);
+	white-space: pre-line;
+	text-align: center;
+}
+
+/* 載具：0（數字）和 O（字母）要分得出來。等寬字型 + 斜線零 */
+.input-mono, .mono {
+	font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+	font-variant-numeric: slashed-zero;
+	font-feature-settings: "zero" 1;
+	letter-spacing: 0.08em;
+}
+.carrier-readout {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-top: 6px;
+	font-size: 0.8rem;
+	color: var(--secondary);
+	align-items: flex-end;
+}
+.carrier-readout .ch {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	min-width: 26px;
+	padding: 2px 4px;
+	border: 1px solid var(--border);
+	border-radius: 2px;
+	background: var(--bg-surface);
+}
+.carrier-readout .ch b { font-size: 1.05rem; font-weight: 700; color: var(--primary); }
+.carrier-readout .ch small { font-size: 0.65rem; color: var(--accent); }
+.carrier-readout .ch--zero, .carrier-readout .ch--oh { border-color: var(--accent); background: var(--bg-tint); }
+
 .form-error {
 	background: rgba(156, 74, 63, 0.07);
 	border: 1px solid rgba(156, 74, 63, 0.3);
@@ -696,15 +751,22 @@ main {
 	font-size: 0.78rem;
 	letter-spacing: 0.06em;
 }
-.steps li {
-	padding: 4px 12px;
+.steps li { display: flex; }
+/* 步驟可以直接點（店主要求），所以是按鈕：rounded-full，點擊範圍比原本的標籤大一點 */
+.step-btn {
+	padding: 7px 14px;
+	font: inherit;
+	letter-spacing: inherit;
 	border: 1px solid var(--border);
 	border-radius: 9999px;
 	color: var(--secondary);
 	background: var(--bg-surface);
+	cursor: pointer;
+	transition: all 0.3s ease;
 }
+.step-btn:active { background: var(--bg-tint); }
 .steps .steps-done { color: var(--accent); }
-.steps .steps-on { background: var(--primary); border-color: var(--primary); color: var(--light); font-weight: 700; }
+.steps .steps-on { background: var(--primary); border-color: var(--primary); color: var(--light); font-weight: 700; cursor: default; }
 
 /* ---------- 其他商品 ---------- */
 .goods-list { display: flex; flex-direction: column; gap: 8px; }

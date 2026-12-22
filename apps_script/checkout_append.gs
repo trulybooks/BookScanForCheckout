@@ -63,7 +63,9 @@ var MAX_QUANTITY = 99;
 //   5：購買日期連時間一起寫（yyyy/MM/dd HH:mm）；共用密鑰改成多組密碼（指令碼屬性
 //      PASSWORDS），備註由這裡組：店員的備註 → 結帳：名字 → 購書金（creditNote）；
 //      不再支援 item.note
-var API_VERSION = 5;
+//   6：購書金編號由這裡自動產生（payload 加 credit：0／100／300），寫在備註最後，
+//      並回傳 voucher 給網頁大字顯示。creditNote 仍會送來，給還沒更新的版本用，這裡不再讀
+var API_VERSION = 6;
 
 var TIMEZONE = 'Asia/Taipei';
 
@@ -73,6 +75,15 @@ var DATE_FORMAT = 'yyyy/MM/dd HH:mm';
 
 // 跟試算表 M 欄現有的寫法一字不差（「台灣 Pay」中間有空格），否則對不上下拉選單。
 var PAYMENT_OPTIONS = ['現金', '轉帳', '刷卡', '台灣 Pay', '文化幣'];
+
+// 購書金編號（店主 2026-12-22）：同一個試算表裡的「購書金」分頁，
+// A1 = 送 100（舊書滿 300）下一個可用的流水號，B1 = 送 300（舊書滿 600）的。用掉就加一。
+// 編號 = 台北日期 yyyyMMdd 的後五碼 + 300／600 + 流水號補滿三位，例如 61222600007。
+var VOUCHER_SHEET_GID = 826595016;
+var VOUCHER_TIERS = {
+  100: { code: '300', cell: 'A1' },
+  300: { code: '600', cell: 'B1' }
+};
 
 
 function props_() {
@@ -121,12 +132,20 @@ function checkPassword_(provided) {
   return list[key];
 }
 
-function getSheet_() {
-  var sheets = SpreadsheetApp.openById(spreadsheetId_()).getSheets();
+var spreadsheet_ = null;
+
+/** 同一次請求只開一次試算表（結帳分頁、購書金分頁都在裡面） */
+function getSheetByGid_(gid) {
+  if (!spreadsheet_) spreadsheet_ = SpreadsheetApp.openById(spreadsheetId_());
+  var sheets = spreadsheet_.getSheets();
   for (var i = 0; i < sheets.length; i++) {
-    if (sheets[i].getSheetId() === SHEET_GID) return sheets[i];
+    if (sheets[i].getSheetId() === gid) return sheets[i];
   }
-  throw new Error('找不到 gid 為 ' + SHEET_GID + ' 的分頁');
+  throw new Error('找不到 gid 為 ' + gid + ' 的分頁');
+}
+
+function getSheet_() {
+  return getSheetByGid_(SHEET_GID);
 }
 
 /**
@@ -142,12 +161,12 @@ function findWritableRows_(sheet, count) {
 
   if (lastRow >= FIRST_DATA_ROW) {
     var height = lastRow - FIRST_DATA_ROW + 1;
-    var isbns = sheet.getRange(FIRST_DATA_ROW, COL_ISBN, height, 1).getValues();
-    var items = sheet.getRange(FIRST_DATA_ROW, COL_ITEM, height, 1).getValues();
+    // F、G 相鄰，一次讀完（COL_ITEM = COL_ISBN + 1）
+    var cells = sheet.getRange(FIRST_DATA_ROW, COL_ISBN, height, 2).getValues();
 
     for (var i = 0; i < height && rows.length < count; i++) {
-      var hasIsbn = String(isbns[i][0]).trim() !== '';
-      var hasItem = String(items[i][0]).trim() !== '';
+      var hasIsbn = String(cells[i][0]).trim() !== '';
+      var hasItem = String(cells[i][1]).trim() !== '';
       if (!hasIsbn && !hasItem) rows.push(FIRST_DATA_ROW + i);
     }
   }
@@ -166,14 +185,18 @@ function findWritableRows_(sheet, count) {
  * 從上方某格用 ARRAYFORMULA 整片展開的，在中間寫值會讓整欄變成 #REF!。
  * 唯讀的 CSV 看不出公式，所以寫之前檢查，有就整單拒絕、不冒險。
  */
-function assertNoArrayFormula_(sheet, cols) {
-  var lastRow = sheet.getLastRow();
+function assertNoArrayFormula_(sheet, cols, untilRow) {
+  // 展開的範圍只會往下蓋，所以只要看到要寫的最後一列為止；沒給就看整張表
+  var lastRow = Math.min(sheet.getLastRow(), untilRow || Infinity);
   if (lastRow < FIRST_DATA_ROW) return;
   var height = lastRow - FIRST_DATA_ROW + 1;
+  // 一次讀完涵蓋這幾欄的整塊，而不是每欄各叫一次（每次呼叫都要等試算表回應）
+  var first = Math.min.apply(null, cols);
+  var width = Math.max.apply(null, cols) - first + 1;
+  var formulas = sheet.getRange(FIRST_DATA_ROW, first, height, width).getFormulas();
   for (var c = 0; c < cols.length; c++) {
-    var formulas = sheet.getRange(FIRST_DATA_ROW, cols[c], height, 1).getFormulas();
     for (var i = 0; i < height; i++) {
-      if (/ARRAYFORMULA/i.test(formulas[i][0])) {
+      if (/ARRAYFORMULA/i.test(formulas[i][cols[c] - first])) {
         throw new Error('第 ' + columnLetter_(cols[c]) + ' 欄第 ' + (FIRST_DATA_ROW + i) +
           ' 列是 ARRAYFORMULA，寫進去會讓整欄壞掉，這一單沒有寫入。');
       }
@@ -197,7 +220,69 @@ function writeText_(range, text) {
   text = String(text || '');
   range.setNumberFormat('@');
   if (!text) return;
-  range.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(text).build());
+  range.setRichTextValue(richText_(text));
+}
+
+function richText_(text) {
+  return SpreadsheetApp.newRichTextValue().setText(String(text || '')).build();
+}
+
+/**
+ * writeText_ 的整塊版：同一個規則（'@' 格式 + RichTextValue），一次寫一整塊。
+ * texts 是二維陣列，跟 range 一樣大。
+ */
+function writeTexts_(range, texts) {
+  var hasEmpty = texts.some(function (row) { return row.some(function (t) { return !String(t || ''); }); });
+  if (hasEmpty) {
+    // 空字串跟 writeText_ 一樣只設格式、不寫值（例如手打的書沒有 ISBN）。少見，就逐格寫。
+    for (var i = 0; i < texts.length; i++) {
+      for (var j = 0; j < texts[i].length; j++) writeText_(range.getCell(i + 1, j + 1), texts[i][j]);
+    }
+    return;
+  }
+  range.setNumberFormat('@');
+  range.setRichTextValues(texts.map(function (row) { return row.map(richText_); }));
+}
+
+/** 把列號分成連續的幾段：[3,4,5,9] → [[3,4,5],[9]]。一段可以一次寫完。 */
+function contiguousRuns_(rows) {
+  var runs = [];
+  for (var i = 0; i < rows.length; i++) {
+    var last = runs[runs.length - 1];
+    if (last && rows[i] === last.start + last.indexes.length) last.indexes.push(i);
+    else runs.push({ start: rows[i], indexes: [i] });
+  }
+  return runs;
+}
+
+/**
+ * 讀出這一級距下一個可用的流水號。不在這裡加一：整單寫完才加（commitVoucher_），
+ * 寫到一半失敗的單不會用掉號碼。呼叫的人要握著 LockService 的鎖，兩台結帳機才不會拿到同一號。
+ *
+ * 讀不到（分頁不見、格子不是正整數）就回傳 error，不擋這一單：賣出去的書要先記到帳，
+ * 編號照以前一樣讓店長手動補。
+ */
+function peekVoucher_(credit, now) {
+  var tier = VOUCHER_TIERS[credit];
+  if (!tier) return null;
+  try {
+    var cell = getSheetByGid_(VOUCHER_SHEET_GID).getRange(tier.cell);
+    var raw = cell.getValue();
+    var serial = Number(raw);
+    // 空白格 Number('') 會是 0，不能當成流水號 0 發出去
+    if (String(raw).trim() === '' || !(serial >= 0 && Math.floor(serial) === serial)) {
+      return { error: '購書金分頁 ' + tier.cell + ' 不是流水號（' + cell.getDisplayValue() + '），這一單的購書金編號請店長手動補。' };
+    }
+    var day = Utilities.formatDate(now, TIMEZONE, 'yyyyMMdd').slice(-5);
+    var padded = ('000' + serial).slice(-Math.max(3, String(serial).length));
+    return { cell: cell, serial: serial, number: day + tier.code + padded };
+  } catch (err) {
+    return { error: '讀不到購書金流水號（' + (err && err.message || err) + '），這一單的購書金編號請店長手動補。' };
+  }
+}
+
+function commitVoucher_(voucher) {
+  voucher.cell.setValue(voucher.serial + 1);
 }
 
 function appendOrder_(order) {
@@ -225,44 +310,76 @@ function appendOrder_(order) {
 
   try {
     var sheet = getSheet_();
-    assertNoArrayFormula_(sheet, WRITTEN_FORMULA_COLS);
 
     // 連時間一起寫（店主 2026-12-15 要求），精確到分
-    var date = Utilities.formatDate(new Date(), TIMEZONE, DATE_FORMAT);
+    var now = new Date();
+    var date = Utilities.formatDate(now, TIMEZONE, DATE_FORMAT);
     var rows = findWritableRows_(sheet, items.length);
 
-    for (var i = 0; i < items.length; i++) {
-      var row = rows[i];
-      var item = items[i];
+    // 購書金編號要在鎖裡拿，備註才組得出來。購書金永遠放最後，店長看得到、也方便核對。
+    var warnings = [];
+    var voucher = peekVoucher_(order.credit, now);
+    if (voucher && voucher.error) {
+      warnings.push(voucher.error);
+      voucher = null;
+    }
+    var creditText = order.credit > 0
+      ? '贈 ' + order.credit + ' 元購書金編號' + (voucher ? ' ' + voucher.number : '')
+      : '';
+    order.note = order.noteParts.concat([creditText]).filter(function (x) { return x; }).join('；');
+    assertNoArrayFormula_(sheet, WRITTEN_FORMULA_COLS, rows[rows.length - 1]);
 
-      // 日期、姓名、載具、付款方式、備註都屬於整單，每一列都填，
-      // 店主看任何一列都知道這是哪一單。
-      // 用字串寫入，Google 會跟手打一樣把它認成日期時間。格式也一起設：
-      // 那一欄原本若是「只顯示日期」的格式，時間會存進去卻看不到
-      sheet.getRange(row, COL_DATE).setNumberFormat(DATE_FORMAT).setValue(date);
-      // 文字欄位一律用 writeText_ 寫成純文字：
-      // - 姓名、商品名稱、備註：= 開頭不會被當成公式執行
-      // - 載具：以 / 開頭，不是純文字的話 Google 會噴 #ERROR!
-      // - ISBN／品號：不是純文字的話 13 位數字會變成 9.78986E+12
-      writeText_(sheet.getRange(row, COL_NAME), order.name);
-      if (order.carrier) writeText_(sheet.getRange(row, COL_CARRIER), order.carrier);
-      writeText_(sheet.getRange(row, COL_ISBN), item.isbn);
-      writeText_(sheet.getRange(row, COL_ITEM), item.title);
-      sheet.getRange(row, COL_QTY).setValue(quantities[i]);
+    // 一段連續的列一次寫完，而不是一格一格寫：一格一次呼叫的話一本書就要十幾次，
+    // 書一多就要等很久，iPhone 那頭可能先放棄。寫法規則不變：
+    // - 日期、姓名、載具、付款方式、備註都屬於整單，每一列都填，店主看任何一列都知道是哪一單。
+    // - 購買日期用字串寫，Google 會跟手打一樣認成日期時間。格式也一起設：
+    //   那一欄原本若是「只顯示日期」的格式，時間會存進去卻看不到。
+    // - 文字欄位一律寫成純文字（writeTexts_）：姓名、商品、備註 = 開頭不會變成公式；
+    //   載具以 / 開頭不會變 #ERROR!；13 位數的 ISBN 不會變成 9.78986E+12。
+    // - 沒有載具就不碰 D 欄；單價不合法就不寫那一格 I（跟以前一樣）。
+    var runs = contiguousRuns_(rows);
+    for (var r = 0; r < runs.length; r++) {
+      var start = runs[r].start;
+      var idx = runs[r].indexes;
+      var n = idx.length;
+      var each = function (fn) { return idx.map(function (i) { return [fn(items[i], i)]; }); };
 
-      var price = Number(item.price);
-      if (isFinite(price) && price > 0) {
-        sheet.getRange(row, COL_PRICE).setValue(price);
+      sheet.getRange(start, COL_DATE, n, 1).setNumberFormat(DATE_FORMAT)
+        .setValues(each(function () { return date; }));
+
+      if (order.carrier) {
+        writeTexts_(sheet.getRange(start, COL_NAME, n, 2),
+          idx.map(function () { return [order.name, order.carrier]; }));
+      } else {
+        writeTexts_(sheet.getRange(start, COL_NAME, n, 1), each(function () { return order.name; }));
       }
 
-      sheet.getRange(row, COL_PAYMENT).setValue(order.payment);
+      writeTexts_(sheet.getRange(start, COL_ISBN, n, 2),
+        idx.map(function (i) { return [items[i].isbn, items[i].title]; }));
+
+      sheet.getRange(start, COL_QTY, n, 1).setValues(each(function (_, i) { return quantities[i]; }));
+
+      var prices = idx.map(function (i) { return Number(items[i].price); });
+      var allValid = prices.every(function (p) { return isFinite(p) && p > 0; });
+      if (allValid) {
+        sheet.getRange(start, COL_PRICE, n, 1).setValues(prices.map(function (p) { return [p]; }));
+      } else {
+        prices.forEach(function (p, k) {
+          if (isFinite(p) && p > 0) sheet.getRange(start + k, COL_PRICE).setValue(p);
+        });
+      }
+
+      sheet.getRange(start, COL_PAYMENT, n, 1).setValues(each(function () { return order.payment; }));
 
       // 整單同一個備註
-      if (order.note) writeText_(sheet.getRange(row, COL_NOTE), order.note);
+      if (order.note) writeTexts_(sheet.getRange(start, COL_NOTE, n, 1), each(function () { return order.note; }));
     }
 
+    // 書都寫進去了才把流水號加一
+    if (voucher) commitVoucher_(voucher);
+
     SpreadsheetApp.flush();
-    return { rows: rows, date: date, note: order.note };
+    return { rows: rows, date: date, note: order.note, voucher: voucher ? voucher.number : '', warnings: warnings };
   } finally {
     lock.releaseLock();
   }
@@ -282,19 +399,17 @@ function doPost(e) {
     var name = String(data.name || '').trim();
     if (!name) throw new Error('缺少購買人姓名');
 
-    // 結帳人由這裡依密碼寫，網頁沒辦法冒充別人。購書金永遠放最後，店長接著打編號。
-    // 店員的備註先截短，確保購書金那段一定寫得進去。
-    var note = [
-      String(data.note || '').trim().slice(0, 400),
-      '結帳：' + cashier,
-      String(data.creditNote || '').trim().slice(0, 50)
-    ].filter(function (x) { return x; }).join('；');
+    // 結帳人由這裡依密碼寫，網頁沒辦法冒充別人。購書金（含編號）在 appendOrder_ 的鎖裡
+    // 接在最後面。店員的備註先截短，確保購書金那段一定寫得進去。
+    var credit = Number(data.credit || 0);
+    if (credit !== 0 && !VOUCHER_TIERS[credit]) throw new Error('購書金金額不對：' + data.credit);
 
     var result = appendOrder_({
       name: name,
       carrier: String(data.carrier || '').trim(),
       payment: String(data.payment || '').trim(),
-      note: note,
+      noteParts: [String(data.note || '').trim().slice(0, 400), '結帳：' + cashier],
+      credit: credit,
       items: data.items
     });
     return json_({
@@ -303,6 +418,8 @@ function doPost(e) {
       count: result.rows.length,
       date: result.date,
       note: result.note,
+      voucher: result.voucher,
+      warnings: result.warnings,
       cashier: cashier,
       apiVersion: API_VERSION
     });
@@ -365,5 +482,11 @@ function testConnection() {
   } catch (err) {
     Logger.log('⚠️ ' + err.message);
   }
+
+  // 購書金流水號：只讀，不加一
+  [100, 300].forEach(function (credit) {
+    var v = peekVoucher_(credit, new Date());
+    Logger.log('送 ' + credit + ' 的購書金：' + (v.error ? '⚠️ ' + v.error : '下一個編號 ' + v.number + '（' + VOUCHER_TIERS[credit].cell + '）'));
+  });
   Logger.log('（唯讀測試，沒有寫入任何資料）');
 }

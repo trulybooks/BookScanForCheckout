@@ -33,7 +33,7 @@
 				<div class="view-head">
 					<span class="eyebrow">Checkout</span>
 					<h1>結帳</h1>
-					<ol class="steps"><li class="steps-on">1　書</li><li class="">2　其他商品</li><li class="">3　確認</li></ol>
+					<ol class="steps" aria-label="結帳步驟，可以直接點"><li><button type="button" class="step-btn steps-on" data-step="1" aria-current="step">1　書</button></li><li><button type="button" class="step-btn" data-step="2">2　其他商品</button></li><li><button type="button" class="step-btn" data-step="3">3　確認</button></li></ol>
 				</div>
 
 				<div class="action-row action-row--single">
@@ -52,8 +52,6 @@
 
 				<p class="field-hint">這一單沒有書的話，直接按下一步。</p>
 
-				<div id="form-error" class="form-error hidden"></div>
-
 				<div class="action-row action-row--single">
 					<button class="btn btn-primary btn-large" data-nav="to-goods">下一步：其他商品 →</button>
 				</div>
@@ -64,7 +62,7 @@
 				<div class="view-head">
 					<span class="eyebrow">Goods</span>
 					<h1>其他商品</h1>
-					<ol class="steps"><li class="steps-done">1　書</li><li class="steps-on">2　其他商品</li><li class="">3　確認</li></ol>
+					<ol class="steps" aria-label="結帳步驟，可以直接點"><li><button type="button" class="step-btn steps-done" data-step="1">1　書</button></li><li><button type="button" class="step-btn steps-on" data-step="2" aria-current="step">2　其他商品</button></li><li><button type="button" class="step-btn" data-step="3">3　確認</button></li></ol>
 				</div>
 
 				<div class="action-row">
@@ -86,7 +84,6 @@
 				<button id="btn-add-custom" class="btn btn-secondary btn-large">＋ 加一項表上沒有的商品</button>
 
 				<div id="goods-summary" class="goods-summary"></div>
-				<div id="goods-error" class="form-error hidden"></div>
 
 				<div class="action-row">
 					<button class="btn btn-secondary btn-large" data-nav="to-form">← 上一步：書</button>
@@ -99,7 +96,7 @@
 				<div class="view-head">
 					<span class="eyebrow">Confirm</span>
 					<h1>確認明細</h1>
-					<ol class="steps"><li class="steps-done">1　書</li><li class="steps-done">2　其他商品</li><li class="steps-on">3　確認</li></ol>
+					<ol class="steps" aria-label="結帳步驟，可以直接點"><li><button type="button" class="step-btn steps-done" data-step="1">1　書</button></li><li><button type="button" class="step-btn steps-done" data-step="2">2　其他商品</button></li><li><button type="button" class="step-btn steps-on" data-step="3" aria-current="step">3　確認</button></li></ol>
 				</div>
 
 				<div class="action-row">
@@ -125,10 +122,13 @@
 					<div class="field">
 						<span class="field-label">發票載具編號</span>
 						<div class="field-with-btn">
-							<input type="text" id="input-carrier" class="input-text" autocomplete="off"
+							<input type="text" id="input-carrier" class="input-text input-mono" autocomplete="off"
+								autocapitalize="characters" autocorrect="off" spellcheck="false"
 								placeholder="/ABC1234" maxlength="8">
 							<button id="btn-scan-carrier" class="btn-scan" aria-label="掃描載具條碼">📷</button>
 						</div>
+						<!-- 0（數字）和 O（字母）很容易看錯：有這兩個字時逐字標出來 -->
+						<div id="carrier-readout" class="carrier-readout hidden" aria-live="polite"></div>
 					</div>
 
 					<label class="field">
@@ -147,8 +147,6 @@
 					</label>
 					<!-- 訂單編號與購買日期由 Apps Script 寫入時自動產生，不需要填 -->
 				</div>
-
-				<div id="review-error" class="form-error hidden"></div>
 
 <div class="action-row">
 					<button class="btn btn-secondary btn-large" data-nav="back-goods">← 上一步：商品</button>
@@ -214,6 +212,16 @@
 					<button id="btn-test-connection" class="btn btn-secondary">測試連線</button>
 					<button id="btn-cancel-settings" class="btn btn-secondary">關閉</button>
 				</div>
+			</div>
+		</div>
+
+		<!-- ============ 提醒視窗（警語都用這個跳出來，比頁面裡的紅字明顯） ============ -->
+		<div id="modal-alert" class="modal" role="alertdialog" aria-modal="true" aria-labelledby="alert-title">
+			<div class="modal-content">
+				<span class="eyebrow">Notice</span>
+				<h3 id="alert-title">提醒</h3>
+				<p id="alert-message" class="alert-message"></p>
+				<div id="alert-actions" class="modal-actions"></div>
 			</div>
 		</div>
 

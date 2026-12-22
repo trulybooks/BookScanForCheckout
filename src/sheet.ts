@@ -22,9 +22,11 @@ export interface OrderItem {
 /**
  * 這個前端需要的 Apps Script 版本。.gs 改了 payload 就把它的 API_VERSION 加一，這裡跟著改。
  * 版本 5 起用多組密碼登入、備註由 Apps Script 組（加上結帳人）。更舊的版本根本不認得
- * 這些密碼，會回「密鑰不符」，走不到版本檢查；這裡的檢查是最後一道保險。
+ * 這些密碼，會回「密鑰不符」，走不到版本檢查。
+ * 版本 6 起購書金編號由 Apps Script 產生。版本 5 照樣寫得進去（備註用 creditNote，沒有編號），
+ * 所以送單時只是黃字提醒，不當成失敗。
  */
-const REQUIRED_API_VERSION = 5;
+const REQUIRED_API_VERSION = 6;
 
 /** 付款方式。字串要跟試算表 M 欄的下拉選項一字不差（「台灣 Pay」有空格）。 */
 export const PAYMENT_OPTIONS = ['現金', '轉帳', '刷卡', '台灣 Pay', '文化幣'] as const;
@@ -37,13 +39,19 @@ export interface OrderInfo {
 	payment: PaymentMethod;
 	/** 店員自己打的備註，不含結帳人與購書金 */
 	note: string;
-	/** 「贈 300 元購書金編號」，沒有就空字串。Apps Script 把它放在備註最後面 */
+	/** 購書金金額：0、100 或 300。版本 6 起 Apps Script 依這個產生編號、組備註 */
+	credit: number;
+	/**
+	 * 「贈 300 元購書金編號」，沒有就空字串。只給版本 5 的 Apps Script 用（它把這段
+	 * 原樣接在備註最後，編號由店長補）；版本 6 不讀這個，自己組。
+	 */
 	creditNote: string;
 }
 
 export type SubmitOutcome =
 	/** note：實際寫進試算表的整段備註（Apps Script 組好的） */
-	| { status: 'ok'; rows: number[]; date: string; note: string; warnings: string[] }
+	/** voucher：Apps Script 產生的購書金編號；沒有購書金或沒產生成功是空字串 */
+	| { status: 'ok'; rows: number[]; date: string; note: string; voucher: string; warnings: string[] }
 	| { status: 'unconfirmed' }
 	| { status: 'error'; message: string };
 
@@ -159,7 +167,10 @@ export async function submitOrder(
 		}
 
 		const text = await res.text();
-		let parsed: { status?: string; rows?: number[]; date?: string; note?: string; apiVersion?: number; message?: string };
+		let parsed: {
+			status?: string; rows?: number[]; date?: string; note?: string; voucher?: string;
+			warnings?: string[]; apiVersion?: number; message?: string;
+		};
 		try {
 			parsed = JSON.parse(text);
 		} catch {
@@ -171,9 +182,14 @@ export async function submitOrder(
 			const version = parsed.apiVersion ?? 1;
 			// 寫進去了就當成功（報錯只會讓人以為沒存、再送一次），舊版另外提醒
 			const warnings = version < REQUIRED_API_VERSION
-				? [`Apps Script 是舊版（版本 ${version}），第 ${parsed.rows.join('、')} 列的備註可能少了結帳人。請管理者更新。這一單已經寫入，不要再送一次。`]
+				? [`Apps Script 是舊版（版本 ${version}），沒有自動產生購書金編號，請店長在試算表補上。請管理者更新。這一單已經寫入，不要再送一次。`]
 				: [];
-			return { status: 'ok', rows: parsed.rows, date: parsed.date ?? '', note: parsed.note ?? '', warnings };
+			// Apps Script 自己的提醒（例如購書金流水號讀不到）
+			if (Array.isArray(parsed.warnings)) warnings.push(...parsed.warnings.map(String));
+			return {
+				status: 'ok', rows: parsed.rows, date: parsed.date ?? '', note: parsed.note ?? '',
+				voucher: parsed.voucher ?? '', warnings
+			};
 		}
 
 		return { status: 'error', message: explain(parsed.message || '寫入失敗（原因不明）') };
