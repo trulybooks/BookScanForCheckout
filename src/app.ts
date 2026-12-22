@@ -1431,6 +1431,12 @@ class CheckoutApp {
 		});
 
 		document.getElementById('btn-close-scan')?.addEventListener('click', () => this.closeScanner());
+		// 切到背景（鎖螢幕、切 App、換分頁）就把相機關掉。scanner.ts 本來就假設離開頁面時有人關，
+		// 但結帳器一直沒做：掃描畫面開著離開的話，相機和每 100ms 一次的解碼在背景一直掛著，
+		// iOS 會把這種分頁收掉，回來時瀏覽器只好整頁重新載入。回來再按一次 📷 就好。
+		const releaseCamera = () => { if (document.hidden && this.scanInto) this.closeScanner(); };
+		document.addEventListener('visibilitychange', releaseCamera);
+		window.addEventListener('pagehide', () => { if (this.scanInto) this.closeScanner(); });
 		document.getElementById('btn-cancel-scan')?.addEventListener('click', () => this.closeScanner());
 
 		this.bindLogin();

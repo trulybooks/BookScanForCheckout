@@ -12,7 +12,10 @@
 	<!-- 官網同一組字體：標題 Noto Serif TC、內文 Noto Sans TC（DESIGN_GUIDE 3.1） -->
 	<link rel="preconnect" href="https://fonts.googleapis.com">
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-	<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&family=Noto+Serif+TC:wght@400;700&display=swap" rel="stylesheet">
+	<!-- 不擋畫面：media=print 先不套用，載完才切成 all。連 Google 字型很慢時畫面照樣先出來（用系統字），
+	     不會整頁空白一直轉圈。styles.css 的字型清單後面本來就有系統字當備援 -->
+	<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&family=Noto+Serif+TC:wght@400;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+	<noscript><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&family=Noto+Serif+TC:wght@400;700&display=swap" rel="stylesheet"></noscript>
 
 	<link rel="stylesheet" href="styles.css">
 	<link rel="icon" href="img/favicon_02_128.ico" type="image/png">

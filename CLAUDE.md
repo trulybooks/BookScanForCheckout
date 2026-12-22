@@ -325,6 +325,16 @@ screens the scan loop shrinks both the box and the decoded crop to fit the visib
 Shrinking the whole video to fit was tried first and left wide black bars; it looked wrong on a
 phone. Don't use `object-fit: cover` on the video itself either: the box would stop matching.
 
+**The checkout app closes the scanner when the page is hidden** (`visibilitychange` / `pagehide`
+in `app.ts`). `scanner.ts`'s comments assume someone does — the customer scanner did — but
+this app never had it until 2026-12-22, so a scan left open while the phone was locked kept
+the camera and the decode loop alive in the background. Staff reported the page reloading,
+and not loading, when they came back after a while (Safari and the Quiche browser); this was
+the one real defect found. Not confirmed as the cause.
+
+Google Fonts load **without blocking render** (`media="print"` → `onload` sets `all`): on a
+slow connection the page shows in system fonts instead of staying blank.
+
 **Carrier mode zooms to 2× where the browser supports `zoom`.** People hold the small carrier
 card very close, inside the minimum focus distance of recent iPhones' main camera, and the bars
 blur past what any decoder setting recovers (`掃描失敗的條碼/image.jpg`, ten option sets tried).
