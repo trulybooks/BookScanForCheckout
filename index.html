@@ -228,8 +228,10 @@
 			</div>
 		</div>
 
-		<!-- 拍封面：capture 讓手機直接開相機，不經過相簿選單。所有書共用這一個 input。 -->
-		<input type="file" id="input-cover" accept="image/*" capture="environment" hidden>
+		<!-- 拍封面：capture 讓手機直接開相機，不經過相簿選單。所有書共用這一個 input。
+		     ⚠️ autocomplete="off" 不能拿掉：沒有它，分頁被 iOS 收掉、重新載入時，瀏覽器會把上次拍的照片
+		     填回這個欄位，但新的程序沒有那個檔案的權限，WebKit 就把頁面砍掉，然後無限重載（黑白閃爍） -->
+		<input type="file" id="input-cover" accept="image/*" capture="environment" autocomplete="off" hidden>
 
 		<div id="toast" class="toast"></div>
 	</div>

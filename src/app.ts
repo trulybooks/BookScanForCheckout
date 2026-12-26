@@ -1164,9 +1164,9 @@ class CheckoutApp {
 		const pending = [...this.photos.values()].filter(p => !p.saved);
 		if (pending.length === 0) return;
 		try {
-			const outcome = await saveCoversToDevice(pending.map(p => p.file));
+			const outcome = await saveCoversToDevice(pending.map(p => p.file).filter((f): f is File => f !== null));
 			if (outcome === 'cancelled') return;
-			pending.forEach(p => { p.saved = true; });
+			pending.forEach(p => { p.saved = true; p.file = null; });
 			if (outcome === 'downloaded') UIUtils.showToast(`已下載 ${pending.length} 張封面`, 2000);
 		} catch (error) {
 			console.error(error);
@@ -1466,7 +1466,11 @@ class CheckoutApp {
 		});
 
 		document.getElementById('input-cover')?.addEventListener('change', (e) => {
-			this.handlePhotoTaken((e.target as HTMLInputElement).files?.[0]);
+			const input = e.target as HTMLInputElement;
+			const file = input.files?.[0];
+			// 拿到檔案就清空，別讓瀏覽器把它記進分頁狀態（原因見 index.html 的 input-cover）
+			input.value = '';
+			this.handlePhotoTaken(file);
 		});
 
 		document.getElementById('btn-scan-carrier')?.addEventListener('click', () => {

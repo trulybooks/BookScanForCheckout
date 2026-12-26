@@ -12,7 +12,8 @@
  */
 
 export interface CoverPhoto {
-	file: File;
+	/** 原圖。存進相簿後就設成 null 放掉，一張好幾 MB，不要留到下一單 */
+	file: File | null;
 	/**
 	 * 小縮圖（makeThumbnail）的 object URL，換掉或清空時要 revoke。
 	 * 縮圖做不出來時是空字串，畫面只顯示文字——不退回用原圖，那正是會讓分頁被砍的東西。

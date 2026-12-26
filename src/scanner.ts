@@ -94,6 +94,7 @@ const SCAN_INTERVAL_MS = 120;
 export class ScannerService {
 	private stream: MediaStream | null = null;
 	private videoEl: HTMLVideoElement | null = null;
+	private canvasEl: HTMLCanvasElement | null = null;
 	private containerEl: HTMLElement | null = null;
 	private scanTimer: ReturnType<typeof setTimeout> | null = null;
 	private isScanning: boolean = false;
@@ -257,6 +258,7 @@ export class ScannerService {
 		this.armed = false;
 
 		const canvas = document.createElement('canvas');
+		this.canvasEl = canvas;
 		const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
 		const scanFrame = async (): Promise<void> => {
@@ -389,6 +391,16 @@ export class ScannerService {
 		if (this.stream) {
 			this.stream.getTracks().forEach(track => track.stop());
 			this.stream = null;
+		}
+
+		// 立刻放掉影格與畫布，不等瀏覽器自己回收：iOS 會優先收掉佔記憶體多的分頁
+		if (this.videoEl) {
+			this.videoEl.pause();
+			this.videoEl.srcObject = null;
+		}
+		if (this.canvasEl) {
+			this.canvasEl.width = this.canvasEl.height = 0;
+			this.canvasEl = null;
 		}
 
 		if (this.containerEl) {

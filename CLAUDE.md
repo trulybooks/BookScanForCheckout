@@ -336,11 +336,18 @@ phone. Don't use `object-fit: cover` on the video itself either: the box would s
 **The checkout app closes the scanner when the page is hidden** (`visibilitychange` / `pagehide`
 in `app.ts`). `scanner.ts`'s comments assume someone does — the customer scanner did — but
 this app never had it until 2026-12-22, so a scan left open while the phone was locked kept
-the camera and the decode loop alive in the background. Staff reported the page reloading,
-and not loading, when they came back after a while (Safari and the Quiche browser); this was
-the one real defect found. Not confirmed as the cause. A 2026-12-25 recording from Quiche shows
-pure white/black (`#FFFFFF`, not our `--bg-base`) with the title still in the bar, so the page
-wasn't being painted at all; page code can't recover from that.
+the camera and the decode loop alive in the background. (This was not
+what made the page flash and never load; see the next paragraph.)
+
+**The cover input must keep `autocomplete="off"`, and its value is cleared as soon as the file is
+read.** This was the endless black/white flashing staff reported in Quiche and Safari (root cause
+found 2026-12-26). WebKit saves form state per tab, including the path of the photo in a file
+input. When iOS discards the tab and the browser reloads it, the new process tries to restore
+that file, has no permission for it, and WebKit kills the process; the browser reloads, and it
+dies again, about three times a second. Reload doesn't help because it is the same tab's state.
+Reproduced in macOS WKWebView: pick a photo, kill the web process, reload → dies forever; without
+a photo, or with this fix, one reload and it is fine. A tab already looping recovers once the
+fixed HTML is live.
 
 Google Fonts load **without blocking render** (`media="print"` → `onload` sets `all`): on a
 slow connection the page shows in system fonts instead of staying blank.
