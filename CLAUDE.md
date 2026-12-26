@@ -209,6 +209,14 @@ payload means changing both.
   **v6 (2026-12-22) is required** for login: voucher numbers. A v5 deployment still writes the
   order (credit text from `creditNote`, no number), so submit shows it as done with a yellow
   warning.
+  **v7 (2026-12-26)** has the same payload; the till still requires only 6. A tab left open since
+  before v6 sends `creditNote` but no `credit`; v6 read that as 0 and silently dropped the
+  voucher (rows missing it on 12-25 and 12-26; the cause is inferred, but reproduced with an old
+  payload). v7 falls back to the amount in `creditNote` (`creditFrom_`). The handshake only
+  catches an old `.gs`, never an old *page* — so a `.gs` change must keep accepting old payloads.
+- **The page updates itself** (`reloadIfOutdated`): on becoming visible and on 開始下一單 it
+  compares its own `bundle.js?v=` with the live `index.html` and reloads if they differ, only
+  while the order is completely empty.
 - ISBN is written with a text number format. Without it Google turns a 13-digit ISBN into
   `9.78986E+12`.
 
@@ -330,7 +338,9 @@ in `app.ts`). `scanner.ts`'s comments assume someone does — the customer scann
 this app never had it until 2026-12-22, so a scan left open while the phone was locked kept
 the camera and the decode loop alive in the background. Staff reported the page reloading,
 and not loading, when they came back after a while (Safari and the Quiche browser); this was
-the one real defect found. Not confirmed as the cause.
+the one real defect found. Not confirmed as the cause. A 2026-12-25 recording from Quiche shows
+pure white/black (`#FFFFFF`, not our `--bg-base`) with the title still in the bar, so the page
+wasn't being painted at all; page code can't recover from that.
 
 Google Fonts load **without blocking render** (`media="print"` → `onload` sets `all`): on a
 slow connection the page shows in system fonts instead of staying blank.

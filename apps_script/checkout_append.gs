@@ -64,8 +64,11 @@ var MAX_QUANTITY = 99;
 //      PASSWORDS），備註由這裡組：店員的備註 → 結帳：名字 → 購書金（creditNote）；
 //      不再支援 item.note
 //   6：購書金編號由這裡自動產生（payload 加 credit：0／100／300），寫在備註最後，
-//      並回傳 voucher 給網頁大字顯示。creditNote 仍會送來，給還沒更新的版本用，這裡不再讀
-var API_VERSION = 6;
+//      並回傳 voucher 給網頁大字顯示。creditNote 仍會送來，給還沒更新的版本用
+//   7：payload 沒變。手機上一直開著、沒重新整理的舊網頁只會送 creditNote、不送 credit，
+//      版本 6 當成 0，購書金就無聲漏掉（2026-12-25、26 各漏一單）。改成沒有 credit 時
+//      從 creditNote 認出金額（creditFrom_）
+var API_VERSION = 7;
 
 var TIMEZONE = 'Asia/Taipei';
 
@@ -391,6 +394,16 @@ function json_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+/**
+ * 這一單送多少購書金。舊網頁（2026-12-22 以前載入、一直沒重新整理）沒有 credit 這個欄位，
+ * 只有 creditNote「贈 100 元購書金編號」，從那裡認出金額。
+ */
+function creditFrom_(data) {
+  if (data.credit !== undefined && data.credit !== null) return Number(data.credit);
+  var match = /贈\s*(\d+)\s*元/.exec(String(data.creditNote || ''));
+  return match ? Number(match[1]) : 0;
+}
+
 function doPost(e) {
   try {
     var data = JSON.parse(e.postData.contents);
@@ -401,7 +414,7 @@ function doPost(e) {
 
     // 結帳人由這裡依密碼寫，網頁沒辦法冒充別人。購書金（含編號）在 appendOrder_ 的鎖裡
     // 接在最後面。店員的備註先截短，確保購書金那段一定寫得進去。
-    var credit = Number(data.credit || 0);
+    var credit = creditFrom_(data);
     if (credit !== 0 && !VOUCHER_TIERS[credit]) throw new Error('購書金金額不對：' + data.credit);
 
     var result = appendOrder_({

@@ -59,6 +59,9 @@ function manualBook(m: ManualEntry | undefined): CatalogBook | null {
 
 const MAX_QUANTITY = 99;
 
+/** 已經為了哪一版重新載入過（sessionStorage） */
+const RELOADED_FOR_KEY = 'bookScanCheckout_reloadedFor';
+
 /** 商品表上沒有的商品：店員手打品名與售價。 */
 interface CustomGoods {
 	id: number;
@@ -1055,6 +1058,46 @@ class CheckoutApp {
 		(document.getElementById('input-payment') as HTMLSelectElement).value = '';
 		(document.getElementById('input-note') as HTMLTextAreaElement).value = '';
 		this.switchView('view-form');
+		this.reloadIfOutdated();
+	}
+
+	// ======================== 自動更新 ========================
+
+	/** 還沒開始打任何東西，重新載入不會弄丟資料。 */
+	private isIdle(): boolean {
+		const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value.trim() ?? '';
+		return !!document.getElementById('view-form')?.classList.contains('active')
+			&& !this.submitting && !this.scanInto && !this.receipt && this.photos.size === 0
+			&& this.rows.every(r => !r.isbn.trim() && !r.title.trim())
+			&& [...this.goodsQty.values()].every(n => n === 0)
+			&& this.customGoods.every(isBlankCustom)
+			&& this.nameIsAuto
+			&& ['input-carrier', 'input-payment', 'input-note', 'input-password'].every(id => value(id) === '');
+	}
+
+	/**
+	 * 線上有新版就重新載入，但只在這一單還是空的時候。店裡的手機常常好幾天不關分頁，
+	 * 舊網頁配上新的 Apps Script 曾經讓購書金無聲漏掉（2026-12-25、26）。
+	 * 版本看 bundle.js?v=…（部署時加的）；本機開發沒有 v，直接略過。
+	 */
+	private async reloadIfOutdated(): Promise<void> {
+		const pattern = /dist\/bundle\.js\?v=([0-9a-f]+)/;
+		const current = pattern.exec(import.meta.url)?.[1];
+		if (!current || !this.isIdle()) return;
+		try {
+			// cache: 'reload' 會順便更新瀏覽器快取，接著 reload() 才不會又拿到舊的
+			const res = await fetch(location.pathname, { cache: 'reload' });
+			if (!res.ok) return;
+			const latest = pattern.exec(await res.text())?.[1];
+			// 等網路的時候店員可能已經開始打字，所以再確認一次
+			if (!latest || latest === current || !this.isIdle()) return;
+			// 同一版只試一次，免得快取沒更新時一直重新載入
+			if (sessionStorage.getItem(RELOADED_FOR_KEY) === latest) return;
+			sessionStorage.setItem(RELOADED_FOR_KEY, latest);
+			location.reload();
+		} catch {
+			/* 沒網路就下次再檢查 */
+		}
 	}
 
 	// ======================== 書封拍照 ========================
@@ -1436,6 +1479,7 @@ class CheckoutApp {
 		// iOS 會把這種分頁收掉，回來時瀏覽器只好整頁重新載入。回來再按一次 📷 就好。
 		const releaseCamera = () => { if (document.hidden && this.scanInto) this.closeScanner(); };
 		document.addEventListener('visibilitychange', releaseCamera);
+		document.addEventListener('visibilitychange', () => { if (!document.hidden) this.reloadIfOutdated(); });
 		window.addEventListener('pagehide', () => { if (this.scanInto) this.closeScanner(); });
 		document.getElementById('btn-cancel-scan')?.addEventListener('click', () => this.closeScanner());
 
